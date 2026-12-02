@@ -1,9 +1,9 @@
 /**
  * @endpoint POST /api/admin/assistente
  * @description Pergunta ao assistente de RH (serviço separado, em `ASSISTENTE_URL`).
- * Body: `{ pergunta, conversa? }` → `{ resposta, semBase }`. A sessão no assistente
- * é `usuario:conversa`: cada admin tem a própria memória, e "Nova conversa" na tela
- * troca o id da conversa.
+ * Chamado pelo widget do chat. Body: `{ pergunta, sessao? }` → `{ resposta, semBase }`.
+ * A sessão no assistente é `usuario:sessao`: cada admin tem a própria memória, e
+ * "Nova conversa" no widget troca o id.
  */
 import type { RequestHandler } from '@sveltejs/kit';
 import { AssistenteErro, perguntarAoAssistente, validarPergunta } from '@/lib/server/assistente';
@@ -23,7 +23,7 @@ export const POST: RequestHandler = async ({ request }) => {
 
 	try {
 		const resposta = await perguntarAoAssistente(
-			`${usuario.id}:${validado.conversa}`,
+			`${usuario.id}:${validado.sessao}`,
 			validado.pergunta
 		);
 		return jsonOk(resposta);

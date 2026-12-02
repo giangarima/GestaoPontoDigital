@@ -238,3 +238,21 @@ textarea:focus {
 	font-weight: 700;
 	color: var(--color-text);
 }
+
+/* Widget do assistente de RH (lib/assistente-widget.ts): o widget fica num Shadow DOM
+   e lê só as variáveis --assistente-*. Declaradas no próprio elemento, seguem o tema
+   (claro/escuro) e o destaque escolhidos. */
+[data-assistente-rh] {
+	--assistente-cor: var(--color-primary);
+	--assistente-cor-texto: var(--color-on-primary);
+	--assistente-fundo: var(--color-surface);
+	--assistente-fundo-msg: var(--color-surface-muted);
+	--assistente-texto: var(--color-text);
+	--assistente-texto-suave: var(--color-text-subtle);
+	--assistente-borda: var(--color-border);
+	--assistente-sugestao-fundo: var(--color-primary-soft);
+	--assistente-sugestao-texto: var(--color-primary-soft-fg);
+	--assistente-fonte: 'DM Sans', system-ui, sans-serif;
+	/* No celular, acima do bottom-nav do AppShell. */
+	--assistente-inferior-mobile: 5rem;
+}

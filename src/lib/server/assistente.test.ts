@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	AssistenteErro,
 	LIMITE_PERGUNTA,
+	buscarWidget,
 	perguntarAoAssistente,
 	validarPergunta
 } from './assistente';
@@ -18,21 +19,21 @@ describe('validarPergunta', () => {
 		expect(r).toHaveProperty('erro');
 	});
 
-	it('limpa os espaços e usa a conversa padrão', () => {
+	it('limpa os espaços e usa a sessão padrão', () => {
 		expect(validarPergunta({ pergunta: '  Como lanço?  ' })).toEqual({
 			pergunta: 'Como lanço?',
-			conversa: 'padrao'
+			sessao: 'padrao'
 		});
 	});
 
-	it('aceita um UUID como conversa e recusa ids com símbolos', () => {
-		const conversa = '3f1c2a4e-9b7d-4c2e-8a51-0d6f7e8b9c10';
-		expect(validarPergunta({ pergunta: 'oi', conversa })).toEqual({ pergunta: 'oi', conversa });
-		expect(validarPergunta({ pergunta: 'oi', conversa: 'a:b' })).toEqual({
-			erro: 'Conversa inválida.'
+	it('aceita um UUID como sessão e recusa ids com símbolos', () => {
+		const sessao = '3f1c2a4e-9b7d-4c2e-8a51-0d6f7e8b9c10';
+		expect(validarPergunta({ pergunta: 'oi', sessao })).toEqual({ pergunta: 'oi', sessao });
+		expect(validarPergunta({ pergunta: 'oi', sessao: 'a:b' })).toEqual({
+			erro: 'Sessão inválida.'
 		});
-		expect(validarPergunta({ pergunta: 'oi', conversa: 123 })).toEqual({
-			erro: 'Conversa inválida.'
+		expect(validarPergunta({ pergunta: 'oi', sessao: 123 })).toEqual({
+			erro: 'Sessão inválida.'
 		});
 	});
 });
@@ -100,5 +101,39 @@ describe('perguntarAoAssistente', () => {
 			responde(200, { resposta: 'x', semBase: 'sim' })
 		);
 		expect(r.semBase).toBe(false);
+	});
+});
+
+describe('buscarWidget', () => {
+	const urlOriginal = process.env.ASSISTENTE_URL;
+	beforeEach(() => {
+		process.env.ASSISTENTE_URL = 'http://assistente.local';
+	});
+	afterEach(() => {
+		process.env.ASSISTENTE_URL = urlOriginal;
+	});
+
+	it('baixa o widget.js do assistente', async () => {
+		let url = '';
+		const fetcher = (async (u: string) => {
+			url = u;
+			return new Response('window.AssistenteRH = {};');
+		}) as unknown as typeof fetch;
+		expect(await buscarWidget(fetcher)).toBe('window.AssistenteRH = {};');
+		expect(url).toBe('http://assistente.local/widget.js');
+	});
+
+	it('assistente fora do ar ou 404 vira 502', async () => {
+		const fora = (async () => {
+			throw new TypeError('fetch failed');
+		}) as unknown as typeof fetch;
+		const naoAchou = (async () => new Response('', { status: 404 })) as unknown as typeof fetch;
+		await expect(buscarWidget(fora)).rejects.toMatchObject({ status: 502 });
+		await expect(buscarWidget(naoAchou)).rejects.toMatchObject({ status: 502 });
+	});
+
+	it('sem ASSISTENTE_URL responde 503', async () => {
+		delete process.env.ASSISTENTE_URL;
+		await expect(buscarWidget()).rejects.toMatchObject({ status: 503 });
 	});
 });

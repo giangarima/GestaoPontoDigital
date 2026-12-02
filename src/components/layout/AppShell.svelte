@@ -15,13 +15,18 @@
 	import Icon, { type IconName } from '@/components/ui/Icon.svelte';
 	import Logo from '@/components/ui/Logo.svelte';
 	import SeletorTema from '@/components/ui/SeletorTema.svelte';
-	import AssistenteChat from '@/components/assistente/AssistenteChat.svelte';
+	import { ligarAssistente } from '@/lib/assistente-widget';
 
 	interface Props {
 		children: Snippet;
 	}
 
 	let { children }: Props = $props();
+
+	// Chat do assistente de RH, só para admin. Some no logout ($isAdmin vira false).
+	$effect(() => {
+		if ($isAdmin) return ligarAssistente();
+	});
 
 	type NavItem = { href: string; label: string; icon: IconName; badge?: number };
 	/** Título `null` = grupo sem cabeçalho (menu do colaborador, que é curto). */
@@ -202,10 +207,6 @@
 			</a>
 		{/each}
 	</nav>
-
-	{#if $isAdmin}
-		<AssistenteChat />
-	{/if}
 </div>
 
 <style>
