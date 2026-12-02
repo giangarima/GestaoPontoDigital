@@ -15,6 +15,7 @@
 	import Icon, { type IconName } from '@/components/ui/Icon.svelte';
 	import Logo from '@/components/ui/Logo.svelte';
 	import SeletorTema from '@/components/ui/SeletorTema.svelte';
+	import AssistenteChat from '@/components/assistente/AssistenteChat.svelte';
 
 	interface Props {
 		children: Snippet;
@@ -201,6 +202,10 @@
 			</a>
 		{/each}
 	</nav>
+
+	{#if $isAdmin}
+		<AssistenteChat />
+	{/if}
 </div>
 
 <style>
