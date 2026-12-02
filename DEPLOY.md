@@ -27,7 +27,8 @@ O `origin` empurra para GitHub e GitLab juntos; as Actions só rodam no GitHub.
 git clone https://github.com/giangarima/GestaoPontoDigital.git ~/ontime-dev
 cd ~/ontime-dev && git checkout dev
 cp .env.example .env   # DATABASE_URL do Neon (?sslmode=require), PORT=3051,
-                       # ORIGIN=https://dev.<domínio>, JWT_SECRET próprio, COMPROVANTE_SKIP_SIGN=true
+                       # ORIGIN=https://dev.<domínio>, JWT_SECRET próprio, COMPROVANTE_SKIP_SIGN=true,
+                       # ASSISTENTE_URL=http://assistente:3000 (ver "Assistente de RH" abaixo)
 docker compose -p ontime-dev -f docker-compose.yml -f docker-compose.staging.yml up -d --build app
 docker compose -p ontime-dev -f docker-compose.yml -f docker-compose.staging.yml exec app npm run db:seed
 ```
@@ -48,6 +49,25 @@ exatamente com a URL pública.
 Cuidado com `source .env` no shell: as variáveis exportadas têm prioridade sobre o `.env` no compose,
 e o `.env` da produção carregado na sessão faz o staging subir na porta e no banco errados. Use um
 subshell: `(set -a; source .env; set +a; comando)`.
+
+## Assistente de RH
+
+O chat do admin vem de um serviço separado ([portaria-llm](https://github.com/angelofonseca/portaria-llm)),
+que roda na mesma VPS em compose próprio e atende produção e staging. Ele não publica porta: os
+dois apps falam com ele pela rede Docker `ontime-assistente`, que o compose do assistente cria e
+o `docker-compose.yml` daqui declara como externa. **Suba o assistente antes**: sem a rede, o
+`up` do OnTime falha.
+
+```bash
+git clone https://github.com/angelofonseca/portaria-llm.git ~/assistente
+cd ~/assistente
+cp .env.example .env   # OPENROUTER_API_KEY; CORS_ORIGEM pode ficar restrito, o navegador não chega nele
+docker compose up -d --build
+```
+
+Nos `.env` de `~/ontime` e `~/ontime-dev`: `ASSISTENTE_URL=http://assistente:3000`, depois
+recrie o app (`up -d app`). Vazio, o admin fica sem o chat e o resto segue igual. Perguntas
+que a base não soube responder: `docker compose exec assistente node scripts/lacunas.js`.
 
 ## Produção: banco novo (sem seed)
 
