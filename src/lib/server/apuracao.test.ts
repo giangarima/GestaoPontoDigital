@@ -149,7 +149,7 @@ describe('apurarDia com a tolerância da CLT', () => {
 		expect(r).toMatchObject({ realizadoMin: 468, deficitMin: 12, toleranciaMin: 0 });
 	});
 
-	it('acima de 5 min numa marcação: a totalidade do excesso vira extra (Súmula 366)', () => {
+	it('acima de 5 min numa marcação: a totalidade do excesso vira extra (art. 58, §1º)', () => {
 		const r = apurarDia(batidas(0, 0, 0, 20), 480, false, previstas);
 		expect(r).toMatchObject({ realizadoMin: 500, extraMin: 20, toleranciaMin: 0 });
 	});
