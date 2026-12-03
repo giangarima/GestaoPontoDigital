@@ -3,13 +3,11 @@
 	"info": {
 		"title": "On Time API",
 		"version": "1.0.0",
-		"description": "API do sistema de ponto eletrônico. Implementada via SvelteKit +server.ts com persistência em PostgreSQL via Prisma. Autenticação por JWT (HS256, validade 12h) enviado no header Authorization: Bearer <token>.\n\nTodas as entidades são escopadas por empresa (multi-tenant): o admin só enxerga dados da própria empresa.\n**Credenciais de teste (seed):**\n- Admin: admin@empresa1.com | Senha123\n- RH (admin + colaborador): eduarda@empresa1.com | Senha123\n- Colaboradores: <primeironome>@empresa1.com | Senha123 (o login também aceita CPF)"
+		"description": "API do sistema de ponto eletrônico. Implementada via SvelteKit +server.ts com persistência em PostgreSQL via Prisma. Autenticação por JWT (HS256, validade 12h) enviado no header Authorization: Bearer `<token>`. Use POST /auth/login e o botão Authorize.\n\nTodas as entidades são escopadas por empresa (multi-tenant): o admin só enxerga dados da própria empresa.\n**Credenciais de teste (seed):**\n- Admin: admin@empresa1.com | Senha123\n- RH (admin + colaborador): eduarda@empresa1.com | Senha123\n- Colaboradores: `<primeironome>@empresa1.com` | Senha123 (o login também aceita CPF)"
 	},
 	"servers": [
-		{
-			"url": "/api",
-			"description": "SvelteKit local (npm run dev)"
-		}
+		{ "url": "/api", "description": "Mesmo endereço desta página" },
+		{ "url": "https://dev.ontime.net.br/api", "description": "Homologação (dados de demonstração)" }
 	],
 	"tags": [
 		{ "name": "Autenticação" },
@@ -22,15 +20,37 @@
 		{ "name": "Relatórios" },
 		{ "name": "Férias" },
 		{ "name": "Justificativas" },
-		{ "name": "Administração" }
+		{ "name": "Administração" },
+		{
+			"name": "Banco de horas",
+			"description": "Saldo derivado da apuração (art. 59 da CLT), folgas compensatórias"
+		},
+		{
+			"name": "Escala",
+			"description": "Escala de folga: ciclo por colaborador e ajustes pontuais"
+		},
+		{
+			"name": "Feriados",
+			"description": "Feriados nacionais, locais e pontos facultativos, com a escala de quem trabalha"
+		},
+		{
+			"name": "Locais de trabalho",
+			"description": "Pontos e raios usados para conferir a geolocalização da batida"
+		},
+		{
+			"name": "Arquivos fiscais",
+			"description": "AFD, AEJ, espelho de ponto, atestado técnico e comprovantes (Portaria 671/2021)"
+		},
+		{ "name": "Auditoria", "description": "Integridade do diário de marcações e hora legal" },
+		{
+			"name": "Assistente de RH",
+			"description": "Perguntas ao assistente baseado em modelo de linguagem"
+		}
 	],
 	"components": {
 		"securitySchemes": {
-			"BearerAuth": {
-				"type": "http",
-				"scheme": "bearer",
-				"bearerFormat": "JWT"
-			}
+			"BearerAuth": { "type": "http", "scheme": "bearer", "bearerFormat": "JWT" },
+			"CookieAuth": { "type": "apiKey", "in": "cookie", "name": "auth_token" }
 		},
 		"schemas": {
 			"User": {
@@ -114,10 +134,20 @@
 						"description": "Usuario.id do admin (preenchido quando a batida foi criada/ajustada por um admin)"
 					},
 					"createdReason": { "type": "string", "nullable": true },
-					"anulacao": {
-						"nullable": true,
-						"allOf": [{ "$ref": "#/components/schemas/Anulacao" }]
-					}
+					"anulacao": { "nullable": true, "allOf": [{ "$ref": "#/components/schemas/Anulacao" }] },
+					"nsr": {
+						"type": "string",
+						"description": "NSR com 9 dígitos; ausente em inclusões do admin (fonte I)",
+						"example": "000000042"
+					},
+					"localizacao": { "$ref": "#/components/schemas/SituacaoLocalizacao" },
+					"distanciaM": {
+						"type": "integer",
+						"description": "Distância ao local mais próximo, em metros"
+					},
+					"localNome": { "type": "string" },
+					"latitude": { "type": "number" },
+					"longitude": { "type": "number" }
 				}
 			},
 			"DailySummary": {
@@ -147,7 +177,8 @@
 						"type": "string",
 						"enum": ["entrada", "saida_almoco", "retorno_almoco", "saida"],
 						"example": "entrada"
-					}
+					},
+					"posicao": { "allOf": [{ "$ref": "#/components/schemas/Posicao" }], "nullable": true }
 				}
 			},
 			"RegistroManualInput": {
@@ -204,10 +235,7 @@
 					"departamento": {
 						"type": "object",
 						"nullable": true,
-						"properties": {
-							"id": { "type": "string" },
-							"nome": { "type": "string" }
-						}
+						"properties": { "id": { "type": "string" }, "nome": { "type": "string" } }
 					},
 					"dataAdmissao": { "type": "string", "format": "date" },
 					"status": { "type": "string", "enum": ["ativo", "inativo", "ferias", "afastado"] },
@@ -293,10 +321,7 @@
 			"Departamento": {
 				"type": "object",
 				"required": ["id", "nome"],
-				"properties": {
-					"id": { "type": "string" },
-					"nome": { "type": "string" }
-				}
+				"properties": { "id": { "type": "string" }, "nome": { "type": "string" } }
 			},
 			"DepartamentoInput": {
 				"type": "object",
@@ -519,10 +544,1012 @@
 						"items": { "$ref": "#/components/schemas/EntradaHoje" }
 					}
 				}
+			},
+			"Posicao": {
+				"type": "object",
+				"required": ["latitude", "longitude", "precisao"],
+				"description": "Posição do dispositivo no momento da batida. Só sinaliza: ausente ou inválida, a batida entra como sem_localizacao.",
+				"properties": {
+					"latitude": { "type": "number", "minimum": -90, "maximum": 90, "example": -31.7654 },
+					"longitude": { "type": "number", "minimum": -180, "maximum": 180, "example": -52.3376 },
+					"precisao": {
+						"type": "number",
+						"minimum": 0,
+						"description": "Raio de incerteza do GPS, em metros",
+						"example": 15
+					}
+				}
+			},
+			"SituacaoLocalizacao": {
+				"type": "string",
+				"enum": ["dentro", "fora", "sem_localizacao", "sem_locais"],
+				"description": "sem_locais = a empresa não tem local ativo (recurso desligado)"
+			},
+			"LocalTrabalho": {
+				"type": "object",
+				"properties": {
+					"id": { "type": "string" },
+					"nome": { "type": "string", "example": "Loja Centro" },
+					"latitude": { "type": "number" },
+					"longitude": { "type": "number" },
+					"raioM": { "type": "integer", "example": 150 },
+					"ativo": { "type": "boolean" }
+				}
+			},
+			"LocalTrabalhoInput": {
+				"type": "object",
+				"required": ["nome", "latitude", "longitude", "raioM"],
+				"properties": {
+					"nome": { "type": "string", "maxLength": 80, "example": "Loja Centro" },
+					"latitude": { "type": "number", "minimum": -90, "maximum": 90, "example": -31.7654 },
+					"longitude": { "type": "number", "minimum": -180, "maximum": 180, "example": -52.3376 },
+					"raioM": { "type": "integer", "minimum": 20, "maximum": 5000, "example": 150 },
+					"ativo": { "type": "boolean" }
+				}
+			},
+			"Feriado": {
+				"type": "object",
+				"properties": {
+					"id": {
+						"type": "string",
+						"nullable": true,
+						"description": "null em feriado nacional sem escala"
+					},
+					"data": { "type": "string", "format": "date", "example": "2026-09-15" },
+					"nome": { "type": "string", "example": "Aniversário da cidade" },
+					"tipo": { "type": "string", "enum": ["feriado", "ponto_facultativo"] },
+					"abrangencia": { "type": "string", "enum": ["nacional", "estadual", "municipal"] },
+					"lei": { "type": "boolean", "description": "true nos feriados nacionais fixos em lei" },
+					"escalados": {
+						"type": "array",
+						"items": { "type": "string" },
+						"description": "Ids dos colaboradores que trabalham no dia"
+					}
+				}
+			},
+			"FeriadoInput": {
+				"type": "object",
+				"required": ["data", "nome"],
+				"properties": {
+					"data": { "type": "string", "format": "date", "example": "2026-09-15" },
+					"nome": { "type": "string", "example": "Aniversário da cidade" },
+					"tipo": {
+						"type": "string",
+						"enum": ["feriado", "ponto_facultativo"],
+						"default": "feriado"
+					},
+					"abrangencia": {
+						"type": "string",
+						"enum": ["nacional", "estadual", "municipal"],
+						"default": "municipal"
+					}
+				}
+			},
+			"EscalaCiclo": {
+				"type": "object",
+				"properties": {
+					"vigenciaInicio": { "type": "string", "format": "date", "example": "2026-09-15" },
+					"sequencia": {
+						"type": "string",
+						"nullable": true,
+						"pattern": "^[TF]{2,28}$",
+						"example": "TTTTTTF",
+						"description": "T = trabalho, F = folga, a partir da vigência (TTTTTTF = 6x1, TF = 12x36); null volta à jornada"
+					}
+				}
+			},
+			"EscalaAjusteInput": {
+				"type": "object",
+				"required": ["colaboradorId", "data", "trabalha"],
+				"properties": {
+					"colaboradorId": { "type": "string" },
+					"data": { "type": "string", "format": "date", "example": "2026-09-15" },
+					"trabalha": {
+						"type": "boolean",
+						"nullable": true,
+						"description": "null remove o ajuste"
+					},
+					"motivo": { "type": "string" }
+				}
+			},
+			"CicloBancoResumo": {
+				"type": "object",
+				"properties": {
+					"inicio": { "type": "string", "format": "date", "example": "2026-09-15" },
+					"fim": { "type": "string", "format": "date", "example": "2026-09-15" },
+					"creditoMin": { "type": "integer" },
+					"debitoMin": { "type": "integer" },
+					"folgaMin": { "type": "integer" },
+					"saldoMin": { "type": "integer", "description": "crédito − débito − folga" },
+					"encerrado": { "type": "boolean" },
+					"resultado": {
+						"type": "string",
+						"nullable": true,
+						"enum": ["pagar", "zerado", "descontar", "quitado"]
+					},
+					"resultadoMin": { "type": "integer" }
+				}
+			},
+			"MovimentoBanco": {
+				"type": "object",
+				"properties": {
+					"dia": { "type": "string", "format": "date", "example": "2026-09-15" },
+					"creditoMin": { "type": "integer" },
+					"debitoMin": { "type": "integer" },
+					"folgaMin": { "type": "integer" },
+					"ocorrencia": { "type": "string" }
+				}
+			},
+			"BancoEmpresa": {
+				"type": "object",
+				"properties": {
+					"regime": {
+						"type": "string",
+						"enum": ["nenhum", "mensal", "semestral", "anual"],
+						"description": "nenhum = a empresa não usa banco de horas (só este campo vem na resposta)"
+					},
+					"config": {
+						"type": "object",
+						"properties": {
+							"regime": { "type": "string", "enum": ["mensal", "semestral", "anual"] },
+							"inicio": { "type": "string", "format": "date", "example": "2026-09-15" },
+							"negativo": { "type": "string", "enum": ["zerar", "descontar"] }
+						}
+					},
+					"atual": {
+						"type": "object",
+						"nullable": true,
+						"properties": {
+							"inicio": { "type": "string", "format": "date", "example": "2026-09-15" },
+							"fim": { "type": "string", "format": "date", "example": "2026-09-15" }
+						}
+					},
+					"anterior": {
+						"type": "object",
+						"nullable": true,
+						"properties": {
+							"inicio": { "type": "string", "format": "date", "example": "2026-09-15" },
+							"fim": { "type": "string", "format": "date", "example": "2026-09-15" }
+						}
+					},
+					"linhas": {
+						"type": "array",
+						"items": {
+							"type": "object",
+							"properties": {
+								"colaboradorId": { "type": "string" },
+								"nome": { "type": "string" },
+								"cargo": { "type": "string", "nullable": true },
+								"departamento": { "type": "string", "nullable": true },
+								"atual": { "$ref": "#/components/schemas/CicloBancoResumo" },
+								"anterior": {
+									"allOf": [{ "$ref": "#/components/schemas/CicloBancoResumo" }],
+									"nullable": true
+								}
+							}
+						}
+					}
+				}
+			},
+			"FolgaCompensatoria": {
+				"type": "object",
+				"properties": {
+					"id": { "type": "string" },
+					"dataInicio": { "type": "string", "format": "date", "example": "2026-09-15" },
+					"dataFim": { "type": "string", "format": "date", "example": "2026-09-15" },
+					"motivo": { "type": "string", "nullable": true }
+				}
+			},
+			"ExtratoBanco": {
+				"type": "object",
+				"properties": {
+					"regime": {
+						"type": "string",
+						"enum": ["nenhum", "mensal", "semestral", "anual"],
+						"description": "nenhum = a empresa não usa banco de horas (só este campo vem na resposta)"
+					},
+					"config": {
+						"type": "object",
+						"properties": {
+							"regime": { "type": "string", "enum": ["mensal", "semestral", "anual"] },
+							"inicio": { "type": "string", "format": "date", "example": "2026-09-15" },
+							"negativo": { "type": "string", "enum": ["zerar", "descontar"] }
+						}
+					},
+					"colaborador": {
+						"type": "object",
+						"properties": { "id": { "type": "string" }, "nome": { "type": "string" } }
+					},
+					"ciclos": {
+						"type": "array",
+						"items": {
+							"type": "object",
+							"properties": {
+								"inicio": { "type": "string", "format": "date", "example": "2026-09-15" },
+								"fim": { "type": "string", "format": "date", "example": "2026-09-15" }
+							}
+						}
+					},
+					"ciclo": {
+						"nullable": true,
+						"allOf": [
+							{
+								"type": "object",
+								"properties": {
+									"inicio": { "type": "string", "format": "date", "example": "2026-09-15" },
+									"fim": { "type": "string", "format": "date", "example": "2026-09-15" },
+									"creditoMin": { "type": "integer" },
+									"debitoMin": { "type": "integer" },
+									"folgaMin": { "type": "integer" },
+									"saldoMin": { "type": "integer", "description": "crédito − débito − folga" },
+									"encerrado": { "type": "boolean" },
+									"resultado": {
+										"type": "string",
+										"nullable": true,
+										"enum": ["pagar", "zerado", "descontar", "quitado"]
+									},
+									"resultadoMin": { "type": "integer" },
+									"movimentos": {
+										"type": "array",
+										"items": { "$ref": "#/components/schemas/MovimentoBanco" }
+									}
+								}
+							}
+						]
+					},
+					"folgas": {
+						"type": "array",
+						"items": { "$ref": "#/components/schemas/FolgaCompensatoria" }
+					}
+				}
+			},
+			"FolgaInput": {
+				"type": "object",
+				"required": ["dataInicio"],
+				"properties": {
+					"dataInicio": { "type": "string", "format": "date", "example": "2026-09-15" },
+					"dataFim": {
+						"type": "string",
+						"format": "date",
+						"example": "2026-09-15",
+						"description": "Padrão: igual a dataInicio"
+					},
+					"motivo": { "type": "string", "example": "Compensação das extras de setembro" }
+				}
+			},
+			"Pendencias": {
+				"type": "object",
+				"properties": {
+					"inicio": { "type": "string", "format": "date", "example": "2026-09-15" },
+					"fim": { "type": "string", "format": "date", "example": "2026-09-15" },
+					"total": { "type": "integer", "description": "Dias em aberto no período, somando todos" },
+					"colaboradores": {
+						"type": "array",
+						"items": {
+							"type": "object",
+							"properties": {
+								"colaboradorId": { "type": "string" },
+								"nome": { "type": "string" },
+								"cargo": { "type": "string", "nullable": true },
+								"dias": {
+									"type": "array",
+									"items": {
+										"type": "object",
+										"properties": {
+											"dia": { "type": "string", "format": "date", "example": "2026-09-15" },
+											"semana": { "type": "string" },
+											"marcacoes": { "type": "array", "items": { "type": "object" } },
+											"realizadoMin": { "type": "integer" }
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+			},
+			"Elo": {
+				"type": "object",
+				"properties": {
+					"nsr": { "type": "string" },
+					"colaborador": { "type": "string" },
+					"tipo": { "type": "string" },
+					"marcadoEm": { "type": "string", "format": "date-time" },
+					"registradoEm": { "type": "string", "format": "date-time" },
+					"hash": { "type": "string" },
+					"hashAnterior": { "type": "string", "nullable": true }
+				}
+			},
+			"Auditoria": {
+				"type": "object",
+				"properties": {
+					"integra": {
+						"type": "boolean",
+						"description": "true só se a cadeia de hashes confere e não falta NSR"
+					},
+					"verificadoEm": { "type": "string", "format": "date-time" },
+					"cadeia": {
+						"type": "object",
+						"properties": {
+							"total": { "type": "integer" },
+							"valida": { "type": "boolean" },
+							"quebraNsr": { "type": "string", "nullable": true },
+							"motivo": { "type": "string", "nullable": true }
+						}
+					},
+					"quebra": { "allOf": [{ "$ref": "#/components/schemas/Elo" }], "nullable": true },
+					"sequencia": {
+						"type": "object",
+						"properties": {
+							"ultimoNsr": { "type": "string" },
+							"totalAusentes": { "type": "integer" },
+							"ausentes": { "type": "array", "items": { "type": "string" } }
+						}
+					},
+					"elos": {
+						"type": "array",
+						"items": { "$ref": "#/components/schemas/Elo" },
+						"description": "Últimas batidas, da mais recente para a mais antiga"
+					}
+				}
+			},
+			"HoraLegal": {
+				"type": "object",
+				"properties": {
+					"consultadoEm": { "type": "string", "format": "date-time" },
+					"medicao": {
+						"type": "object",
+						"nullable": true,
+						"description": "null quando nenhum servidor NTP respondeu",
+						"properties": {
+							"servidor": { "type": "string", "example": "a.st1.ntp.br" },
+							"offsetMs": {
+								"type": "number",
+								"description": "Hora legal − relógio do servidor; positivo = servidor atrasado"
+							},
+							"atrasoMs": { "type": "number" },
+							"estrato": { "type": "integer" }
+						}
+					},
+					"falhas": {
+						"type": "array",
+						"items": {
+							"type": "object",
+							"properties": { "servidor": { "type": "string" }, "erro": { "type": "string" } }
+						}
+					}
+				}
+			},
+			"Comprovante": {
+				"type": "object",
+				"properties": {
+					"registroId": { "type": "string" },
+					"tipo": { "type": "string" },
+					"nsr": { "type": "string", "example": "000000042" },
+					"marcadoEm": { "type": "string", "format": "date-time" },
+					"envioStatus": {
+						"type": "string",
+						"nullable": true,
+						"enum": ["pendente", "enviado", "falha"]
+					},
+					"enviadoEm": { "type": "string", "format": "date-time", "nullable": true },
+					"downloadUrl": { "type": "string", "example": "/api/timesheet/comprovantes/clx..." }
+				}
+			},
+			"PerfilColaborador": {
+				"type": "object",
+				"description": "Ver src/lib/server/perfil/. Os campos dia, semana e cards têm estrutura própria.",
+				"properties": {
+					"colaborador": {
+						"type": "object",
+						"properties": {
+							"id": { "type": "string" },
+							"nome": { "type": "string" },
+							"cargo": { "type": "string", "nullable": true },
+							"departamento": { "type": "string", "nullable": true },
+							"jornada": { "type": "string", "nullable": true },
+							"admissao": {
+								"type": "string",
+								"format": "date",
+								"example": "2026-09-15",
+								"nullable": true
+							},
+							"desligamento": {
+								"type": "string",
+								"format": "date",
+								"example": "2026-09-15",
+								"nullable": true
+							}
+						}
+					},
+					"semJornada": { "type": "boolean" },
+					"dia": {
+						"type": "object",
+						"nullable": true,
+						"description": "Hoje ou o último dia com expediente: batidas × previsto, chip e leitura"
+					},
+					"semana": {
+						"type": "object",
+						"nullable": true,
+						"description": "De segunda até o dia de referência"
+					},
+					"cards": {
+						"type": "object",
+						"description": "Presença, pontualidade, onde atrasa e saldo do período"
+					}
+				}
+			},
+			"EscalaMes": {
+				"type": "object",
+				"properties": {
+					"mes": { "type": "string", "pattern": "^\\d{4}-\\d{2}$", "example": "2026-09" },
+					"bancoAtivo": {
+						"type": "boolean",
+						"description": "Marcar folga pela grade desconta do banco de horas"
+					},
+					"feriados": {
+						"type": "array",
+						"items": {
+							"type": "object",
+							"properties": {
+								"dia": { "type": "string", "format": "date", "example": "2026-09-15" },
+								"nome": { "type": "string" },
+								"tipo": { "type": "string" }
+							}
+						}
+					},
+					"colaboradores": {
+						"type": "array",
+						"items": {
+							"type": "object",
+							"properties": {
+								"id": { "type": "string" },
+								"nome": { "type": "string" },
+								"cargo": { "type": "string", "nullable": true },
+								"departamento": { "type": "object", "nullable": true },
+								"ciclo": { "type": "string", "nullable": true, "example": "TTTTTTF" },
+								"dias": {
+									"type": "array",
+									"items": { "type": "object" },
+									"description": "Um item por dia, com a origem (ajuste, ciclo ou jornada)"
+								},
+								"alertas": {
+									"type": "array",
+									"items": { "type": "object" },
+									"description": "Repouso semanal (art. 67), domingos seguidos, dia sem horário"
+								}
+							}
+						}
+					}
+				}
 			}
 		}
 	},
 	"paths": {
+		"/admin/assistente": {
+			"post": {
+				"operationId": "perguntarAssistente",
+				"tags": ["Assistente de RH"],
+				"summary": "Pergunta ao assistente de RH",
+				"description": "O assistente é um serviço separado, sem endereço público. Cada admin tem a própria memória por sessão.",
+				"security": [{ "BearerAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"required": ["pergunta"],
+								"properties": {
+									"pergunta": {
+										"type": "string",
+										"maxLength": 1000,
+										"example": "Quantos dias de férias um colaborador tem por ano?"
+									},
+									"sessao": { "type": "string", "pattern": "^[\\w-]{1,40}$", "default": "padrao" }
+								}
+							}
+						}
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "Resposta",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"resposta": { "type": "string" },
+										"semBase": {
+											"type": "boolean",
+											"description": "true quando a resposta não veio da base de conhecimento"
+										}
+									}
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "Pergunta vazia, longa demais ou sessão inválida",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"502": {
+						"description": "O assistente não respondeu",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"503": {
+						"description": "Assistente não configurado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/admin/assistente/widget.js": {
+			"get": {
+				"operationId": "widgetAssistente",
+				"tags": ["Assistente de RH"],
+				"summary": "Script do widget do chat",
+				"description": "Carregado por <script src>, que não envia o header Authorization: a autenticação é pelo cookie auth_token.",
+				"security": [{ "CookieAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "JavaScript do widget",
+						"content": { "text/javascript": { "schema": { "type": "string" } } }
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"502": {
+						"description": "Widget indisponível",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/admin/banco-horas": {
+			"get": {
+				"operationId": "bancoHorasEmpresa",
+				"tags": ["Banco de horas"],
+				"summary": "Ciclo atual e anterior de cada colaborador ativo",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Banco da empresa",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/BancoEmpresa" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/admin/banco-horas/{colaboradorId}": {
+			"parameters": [
+				{ "name": "colaboradorId", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"get": {
+				"operationId": "extratoBancoHoras",
+				"tags": ["Banco de horas"],
+				"summary": "Extrato de um colaborador num ciclo",
+				"security": [{ "BearerAuth": [] }],
+				"parameters": [
+					{
+						"name": "ciclo",
+						"in": "query",
+						"required": false,
+						"description": "Primeiro dia do ciclo; padrão: o atual",
+						"schema": { "type": "string", "format": "date", "example": "2026-09-15" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "Extrato com os movimentos do dia a dia",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ExtratoBanco" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "ciclo inválido",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Colaborador não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/admin/banco-horas/{colaboradorId}/folgas": {
+			"parameters": [
+				{ "name": "colaboradorId", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"post": {
+				"operationId": "lancarFolga",
+				"tags": ["Banco de horas"],
+				"summary": "Lança folga compensatória",
+				"description": "Vira uma ausência aprovada do tipo folga: no espelho o dia fica abonado e, no banco, consome o contratual do dia.",
+				"security": [{ "BearerAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": { "schema": { "$ref": "#/components/schemas/FolgaInput" } }
+					}
+				},
+				"responses": {
+					"201": {
+						"description": "Folga lançada",
+						"content": {
+							"application/json": {
+								"schema": { "$ref": "#/components/schemas/FolgaCompensatoria" }
+							}
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "Datas inválidas",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Colaborador não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"409": {
+						"description": "Empresa sem banco de horas ou ausência aprovada no período",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/admin/banco-horas/{colaboradorId}/folgas/{id}": {
+			"parameters": [
+				{ "name": "colaboradorId", "in": "path", "required": true, "schema": { "type": "string" } },
+				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"delete": {
+				"operationId": "cancelarFolga",
+				"tags": ["Banco de horas"],
+				"summary": "Cancela uma folga compensatória",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"204": { "description": "Folga cancelada; o saldo volta ao banco" },
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Folga não encontrada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/admin/colaboradores/{id}/perfil": {
+			"parameters": [
+				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"get": {
+				"operationId": "perfilColaborador",
+				"tags": ["Administração"],
+				"summary": "Perfil do colaborador: o dia, a semana e o período",
+				"security": [{ "BearerAuth": [] }],
+				"parameters": [
+					{
+						"name": "periodo",
+						"in": "query",
+						"required": false,
+						"description": "Janela dos cards, até ontem",
+						"schema": { "type": "string", "enum": ["30d", "3m", "6m", "12m"], "default": "30d" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "Perfil",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/PerfilColaborador" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "periodo inválido",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Colaborador não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/admin/dashboard": {
+			"get": {
+				"operationId": "getAdminDashboard",
+				"tags": ["Administração"],
+				"summary": "Métricas agregadas do painel do administrador",
+				"security": [{ "BearerAuth": [] }],
+				"parameters": [
+					{
+						"name": "data",
+						"in": "query",
+						"required": false,
+						"schema": { "type": "string", "format": "date" },
+						"description": "Data de referência (padrão: hoje)"
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "Métricas do dashboard",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/DashboardMetrics" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/admin/hora-legal": {
+			"get": {
+				"operationId": "horaLegal",
+				"tags": ["Auditoria"],
+				"summary": "Diferença entre o relógio do servidor e a Hora Legal Brasileira",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Medição por SNTP nos servidores do NTP.br",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/HoraLegal" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/admin/pendencias": {
+			"get": {
+				"operationId": "diasEmAberto",
+				"tags": ["Administração"],
+				"summary": "Dias em aberto (marcação ímpar) no período",
+				"description": "Use mes ou o par inicio/fim. O dia corrente não conta, porque ainda está em andamento.",
+				"security": [{ "BearerAuth": [] }],
+				"parameters": [
+					{
+						"name": "mes",
+						"in": "query",
+						"required": false,
+						"description": "Padrão: mês corrente",
+						"schema": { "type": "string", "pattern": "^\\d{4}-\\d{2}$", "example": "2026-09" }
+					},
+					{
+						"name": "inicio",
+						"in": "query",
+						"required": false,
+						"description": "Início de uma janela qualquer",
+						"schema": { "type": "string", "format": "date", "example": "2026-09-15" }
+					},
+					{
+						"name": "fim",
+						"in": "query",
+						"required": false,
+						"description": "Fim de uma janela qualquer",
+						"schema": { "type": "string", "format": "date", "example": "2026-09-15" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "Dias em aberto por colaborador",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/Pendencias" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "Período inválido",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/admin/resumo": {
+			"get": {
+				"operationId": "resumoAdmin",
+				"tags": ["Administração"],
+				"summary": "Contadores dos avisos do menu",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Contadores",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"diasEmAberto": { "type": "integer" },
+										"justificativasPendentes": { "type": "integer" }
+									}
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/auth/forgot-password": {
+			"post": {
+				"operationId": "esqueciSenha",
+				"tags": ["Autenticação"],
+				"summary": "Inicia a recuperação de senha",
+				"description": "Colaborador se identifica por CPF; admin, por e-mail. Sem SMTP configurado, o link vai só para o log do servidor.",
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"required": ["identifier"],
+								"properties": {
+									"identifier": { "type": "string", "example": "adriana@empresa1.com" }
+								}
+							}
+						}
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "Resposta sempre genérica, exista a conta ou não",
+						"content": {
+							"application/json": {
+								"schema": { "type": "object", "properties": { "message": { "type": "string" } } }
+							}
+						}
+					},
+					"400": {
+						"description": "identifier ausente",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
 		"/auth/login": {
 			"post": {
 				"operationId": "loginUser",
@@ -562,9 +1589,7 @@
 				"tags": ["Autenticação"],
 				"summary": "Encerrar sessão do usuário",
 				"security": [{ "BearerAuth": [] }],
-				"responses": {
-					"204": { "description": "Sessão encerrada com sucesso" }
-				}
+				"responses": { "204": { "description": "Sessão encerrada com sucesso" } }
 			}
 		},
 		"/auth/me": {
@@ -576,12 +1601,52 @@
 				"responses": {
 					"200": {
 						"description": "Dados do usuário",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/User" } }
-						}
+						"content": { "application/json": { "schema": { "$ref": "#/components/schemas/User" } } }
 					},
 					"401": {
 						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/auth/reset-password": {
+			"post": {
+				"operationId": "redefinirSenha",
+				"tags": ["Autenticação"],
+				"summary": "Conclui a recuperação com o token do e-mail",
+				"description": "O token é de uso único: trocar a senha o invalida.",
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"required": ["token", "password"],
+								"properties": {
+									"token": { "type": "string" },
+									"password": {
+										"type": "string",
+										"description": "Ao menos 8 caracteres, uma maiúscula e um número"
+									}
+								}
+							}
+						}
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "Senha redefinida",
+						"content": {
+							"application/json": {
+								"schema": { "type": "object", "properties": { "message": { "type": "string" } } }
+							}
+						}
+					},
+					"400": {
+						"description": "Token inválido ou expirado, ou senha fraca",
 						"content": {
 							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
 						}
@@ -707,6 +1772,93 @@
 					"204": { "description": "Removido" },
 					"404": {
 						"description": "Não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/colaboradores/{id}/escala": {
+			"parameters": [
+				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"get": {
+				"operationId": "ciclosEscala",
+				"tags": ["Escala"],
+				"summary": "Versões do ciclo de escala do colaborador",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Ciclos por vigência",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "array",
+									"items": { "$ref": "#/components/schemas/EscalaCiclo" }
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Colaborador não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			},
+			"put": {
+				"operationId": "gravarCicloEscala",
+				"tags": ["Escala"],
+				"summary": "Grava uma versão do ciclo a partir de uma data",
+				"description": "Mesma data substitui a versão. sequencia null volta ao padrão semanal da jornada.",
+				"security": [{ "BearerAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": { "schema": { "$ref": "#/components/schemas/EscalaCiclo" } }
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "Versão gravada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/EscalaCiclo" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "vigenciaInicio ou sequencia inválida",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Colaborador não encontrado",
 						"content": {
 							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
 						}
@@ -845,91 +1997,6 @@
 				}
 			}
 		},
-		"/jornadas": {
-			"get": {
-				"operationId": "listJornadas",
-				"tags": ["Jornadas"],
-				"summary": "Listar jornadas (com histórico de versões)",
-				"security": [{ "BearerAuth": [] }],
-				"responses": {
-					"200": {
-						"description": "Lista de jornadas",
-						"content": {
-							"application/json": {
-								"schema": { "type": "array", "items": { "$ref": "#/components/schemas/Jornada" } }
-							}
-						}
-					}
-				}
-			},
-			"post": {
-				"operationId": "createJornada",
-				"tags": ["Jornadas"],
-				"summary": "Criar jornada (cria a 1ª versão vigente hoje)",
-				"security": [{ "BearerAuth": [] }],
-				"requestBody": {
-					"required": true,
-					"content": {
-						"application/json": { "schema": { "$ref": "#/components/schemas/JornadaInput" } }
-					}
-				},
-				"responses": {
-					"201": {
-						"description": "Jornada criada",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/Jornada" } }
-						}
-					}
-				}
-			}
-		},
-		"/jornadas/{id}": {
-			"parameters": [
-				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
-			],
-			"put": {
-				"operationId": "updateJornada",
-				"tags": ["Jornadas"],
-				"summary": "Atualizar jornada",
-				"description": "Alterar o horário cria uma versão vigente a partir do dia seguinte (preservando o histórico). Versões já vigentes são imutáveis; a exceção é uma jornada recém-criada e ainda sem batidas. Editar apenas o nome não cria versão.",
-				"security": [{ "BearerAuth": [] }],
-				"requestBody": {
-					"required": true,
-					"content": {
-						"application/json": { "schema": { "$ref": "#/components/schemas/JornadaInput" } }
-					}
-				},
-				"responses": {
-					"200": {
-						"description": "Jornada atualizada",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/Jornada" } }
-						}
-					},
-					"404": {
-						"description": "Não encontrada",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					}
-				}
-			},
-			"delete": {
-				"operationId": "deleteJornada",
-				"tags": ["Jornadas"],
-				"summary": "Remover jornada",
-				"security": [{ "BearerAuth": [] }],
-				"responses": {
-					"204": { "description": "Removida" },
-					"404": {
-						"description": "Não encontrada",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					}
-				}
-			}
-		},
 		"/empresas": {
 			"get": {
 				"operationId": "listEmpresas",
@@ -1025,29 +2092,1124 @@
 				}
 			}
 		},
-		"/timesheet/registro": {
-			"post": {
-				"operationId": "registrarPonto",
-				"tags": ["Ponto"],
-				"summary": "Colaborador registra a própria batida de ponto",
+		"/escala": {
+			"get": {
+				"operationId": "gradeEscala",
+				"tags": ["Escala"],
+				"summary": "Grade da escala do mês (colaborador × dia)",
+				"security": [{ "BearerAuth": [] }],
+				"parameters": [
+					{
+						"name": "mes",
+						"in": "query",
+						"required": true,
+						"description": "Mês no formato AAAA-MM",
+						"schema": { "type": "string", "pattern": "^\\d{4}-\\d{2}$", "example": "2026-09" }
+					},
+					{
+						"name": "departamentoId",
+						"in": "query",
+						"required": false,
+						"description": "Filtra por departamento",
+						"schema": { "type": "string" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "Grade com a origem de cada dia, feriados, ausências e alertas",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/EscalaMes" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "mes ausente ou inválido",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/escala/ajuste": {
+			"put": {
+				"operationId": "ajustarEscala",
+				"tags": ["Escala"],
+				"summary": "Exceção da escala num dia",
+				"description": "Prioridade: ajuste > ciclo > jornada. Trocar uma folga de dia são dois ajustes.",
 				"security": [{ "BearerAuth": [] }],
 				"requestBody": {
 					"required": true,
 					"content": {
-						"application/json": { "schema": { "$ref": "#/components/schemas/RegistroInput" } }
+						"application/json": { "schema": { "$ref": "#/components/schemas/EscalaAjusteInput" } }
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "Ajuste gravado (ou removido, com trabalha null)",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/EscalaAjusteInput" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "Corpo inválido",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Colaborador não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/feriados": {
+			"get": {
+				"operationId": "listarFeriados",
+				"tags": ["Feriados"],
+				"summary": "Feriados e pontos facultativos do ano",
+				"security": [{ "BearerAuth": [] }],
+				"parameters": [
+					{
+						"name": "ano",
+						"in": "query",
+						"required": false,
+						"description": "Padrão: ano corrente",
+						"schema": { "type": "integer", "example": 2026 }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "Nacionais (da lei) e cadastrados, em ordem de data, e as datas móveis sugeridas",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"ano": { "type": "integer" },
+										"feriados": {
+											"type": "array",
+											"items": { "$ref": "#/components/schemas/Feriado" }
+										},
+										"sugestoes": { "type": "array", "items": { "type": "object" } }
+									}
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "ano inválido",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			},
+			"post": {
+				"operationId": "criarFeriado",
+				"tags": ["Feriados"],
+				"summary": "Cadastra feriado local ou ponto facultativo",
+				"description": "Os feriados nacionais vêm da lei e não são cadastrados; o ponto facultativo nacional (Carnaval) é.",
+				"security": [{ "BearerAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": { "schema": { "$ref": "#/components/schemas/FeriadoInput" } }
 					}
 				},
 				"responses": {
 					"201": {
-						"description": "Batida registrada (method = manual, timestamp do servidor)",
+						"description": "Feriado cadastrado",
 						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/Registro" } }
+							"application/json": { "schema": { "$ref": "#/components/schemas/Feriado" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
 						}
 					},
 					"400": {
-						"description": "Tipo de batida inválido",
+						"description": "Dados inválidos",
 						"content": {
 							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"409": {
+						"description": "Já há feriado nessa data",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/feriados/escala": {
+			"put": {
+				"operationId": "escalaFeriado",
+				"tags": ["Feriados"],
+				"summary": "Define quem trabalha num feriado",
+				"description": "Lista vazia = empresa fechada no dia. Fora da escala o dia fica sem expediente; escalado segue a própria jornada.",
+				"security": [{ "BearerAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": {
+								"type": "object",
+								"required": ["data", "colaboradorIds"],
+								"properties": {
+									"data": { "type": "string", "format": "date", "example": "2026-09-15" },
+									"colaboradorIds": { "type": "array", "items": { "type": "string" } }
+								}
+							}
+						}
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "Escala gravada",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"data": { "type": "string", "format": "date", "example": "2026-09-15" },
+										"escalados": { "type": "array", "items": { "type": "string" } }
+									}
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "Corpo inválido",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Colaborador ou feriado não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/feriados/{id}": {
+			"parameters": [
+				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"delete": {
+				"operationId": "removerFeriado",
+				"tags": ["Feriados"],
+				"summary": "Remove um feriado local",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"204": { "description": "Feriado removido" },
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Feriado não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/ferias": {
+			"get": {
+				"operationId": "listFerias",
+				"tags": ["Férias"],
+				"summary": "Listar períodos de férias da empresa",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Lista de férias",
+						"content": {
+							"application/json": {
+								"schema": { "type": "array", "items": { "$ref": "#/components/schemas/Ferias" } }
+							}
+						}
+					}
+				}
+			},
+			"post": {
+				"operationId": "createFerias",
+				"tags": ["Férias"],
+				"summary": "Registrar período de férias",
+				"security": [{ "BearerAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": { "schema": { "$ref": "#/components/schemas/FeriasInput" } }
+					}
+				},
+				"responses": {
+					"201": {
+						"description": "Férias criadas",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/Ferias" } }
+						}
+					},
+					"400": {
+						"description": "Dados inválidos",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Colaborador não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/ferias/{id}": {
+			"parameters": [
+				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"delete": {
+				"operationId": "deleteFerias",
+				"tags": ["Férias"],
+				"summary": "Remover período de férias",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"204": { "description": "Removido" },
+					"404": {
+						"description": "Não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/jornadas": {
+			"get": {
+				"operationId": "listJornadas",
+				"tags": ["Jornadas"],
+				"summary": "Listar jornadas (com histórico de versões)",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Lista de jornadas",
+						"content": {
+							"application/json": {
+								"schema": { "type": "array", "items": { "$ref": "#/components/schemas/Jornada" } }
+							}
+						}
+					}
+				}
+			},
+			"post": {
+				"operationId": "createJornada",
+				"tags": ["Jornadas"],
+				"summary": "Criar jornada (cria a 1ª versão vigente hoje)",
+				"security": [{ "BearerAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": { "schema": { "$ref": "#/components/schemas/JornadaInput" } }
+					}
+				},
+				"responses": {
+					"201": {
+						"description": "Jornada criada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/Jornada" } }
+						}
+					}
+				}
+			}
+		},
+		"/jornadas/{id}": {
+			"parameters": [
+				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"put": {
+				"operationId": "updateJornada",
+				"tags": ["Jornadas"],
+				"summary": "Atualizar jornada",
+				"description": "Alterar o horário cria uma versão vigente a partir do dia seguinte (preservando o histórico). Versões já vigentes são imutáveis; a exceção é uma jornada recém-criada e ainda sem batidas. Editar apenas o nome não cria versão.",
+				"security": [{ "BearerAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": { "schema": { "$ref": "#/components/schemas/JornadaInput" } }
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "Jornada atualizada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/Jornada" } }
+						}
+					},
+					"404": {
+						"description": "Não encontrada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			},
+			"delete": {
+				"operationId": "deleteJornada",
+				"tags": ["Jornadas"],
+				"summary": "Remover jornada",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"204": { "description": "Removida" },
+					"404": {
+						"description": "Não encontrada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/justificativas": {
+			"get": {
+				"operationId": "listJustificativas",
+				"tags": ["Justificativas"],
+				"summary": "Listar justificativas da empresa (admin)",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Lista de justificativas",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "array",
+									"items": { "$ref": "#/components/schemas/Justificativa" }
+								}
+							}
+						}
+					}
+				}
+			},
+			"post": {
+				"operationId": "createJustificativaAdmin",
+				"tags": ["Justificativas"],
+				"summary": "Admin cria justificativa já aprovada (abono)",
+				"security": [{ "BearerAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": { "$ref": "#/components/schemas/JustificativaAdminInput" }
+						}
+					}
+				},
+				"responses": {
+					"201": {
+						"description": "Justificativa criada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/Justificativa" } }
+						}
+					},
+					"404": {
+						"description": "Colaborador não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/justificativas/me": {
+			"get": {
+				"operationId": "listMinhasJustificativas",
+				"tags": ["Justificativas"],
+				"summary": "Listar as justificativas do colaborador autenticado",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Lista de justificativas do colaborador",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "array",
+									"items": { "$ref": "#/components/schemas/Justificativa" }
+								}
+							}
+						}
+					}
+				}
+			},
+			"post": {
+				"operationId": "createMinhaJustificativa",
+				"tags": ["Justificativas"],
+				"summary": "Colaborador envia justificativa (status pending)",
+				"security": [{ "BearerAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": {
+							"schema": { "$ref": "#/components/schemas/JustificativaMeInput" }
+						}
+					}
+				},
+				"responses": {
+					"201": {
+						"description": "Justificativa enviada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/Justificativa" } }
+						}
+					},
+					"400": {
+						"description": "Dados inválidos",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/justificativas/me/{id}": {
+			"parameters": [
+				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"delete": {
+				"operationId": "deleteMinhaJustificativa",
+				"tags": ["Justificativas"],
+				"summary": "Colaborador remove a própria justificativa (se pendente)",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"204": { "description": "Removida" },
+					"404": {
+						"description": "Não encontrada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/justificativas/{id}": {
+			"parameters": [
+				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"delete": {
+				"operationId": "deleteJustificativa",
+				"tags": ["Justificativas"],
+				"summary": "Remover justificativa (admin)",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"204": { "description": "Removida" },
+					"404": {
+						"description": "Não encontrada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/justificativas/{id}/approve": {
+			"parameters": [
+				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"post": {
+				"operationId": "approveJustificativa",
+				"tags": ["Justificativas"],
+				"summary": "Aprovar justificativa (admin)",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Justificativa aprovada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/Justificativa" } }
+						}
+					},
+					"404": {
+						"description": "Não encontrada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/justificativas/{id}/reject": {
+			"parameters": [
+				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"post": {
+				"operationId": "rejectJustificativa",
+				"tags": ["Justificativas"],
+				"summary": "Rejeitar justificativa (admin)",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Justificativa rejeitada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/Justificativa" } }
+						}
+					},
+					"404": {
+						"description": "Não encontrada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/locais-trabalho": {
+			"get": {
+				"operationId": "listarLocais",
+				"tags": ["Locais de trabalho"],
+				"summary": "Locais da empresa, ativos e inativos",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Locais",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "array",
+									"items": { "$ref": "#/components/schemas/LocalTrabalho" }
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			},
+			"post": {
+				"operationId": "criarLocal",
+				"tags": ["Locais de trabalho"],
+				"summary": "Cadastra um local de trabalho",
+				"security": [{ "BearerAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": { "schema": { "$ref": "#/components/schemas/LocalTrabalhoInput" } }
+					}
+				},
+				"responses": {
+					"201": {
+						"description": "Local cadastrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/LocalTrabalho" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "Dados inválidos",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/locais-trabalho/{id}": {
+			"parameters": [
+				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"put": {
+				"operationId": "editarLocal",
+				"tags": ["Locais de trabalho"],
+				"summary": "Edita um local de trabalho",
+				"description": "Não reavalia batidas antigas: a conferência é um retrato do momento da marcação.",
+				"security": [{ "BearerAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": { "schema": { "$ref": "#/components/schemas/LocalTrabalhoInput" } }
+					}
+				},
+				"responses": {
+					"200": {
+						"description": "Local atualizado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/LocalTrabalho" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "Dados inválidos",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Local não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			},
+			"delete": {
+				"operationId": "removerLocal",
+				"tags": ["Locais de trabalho"],
+				"summary": "Remove ou desativa um local",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Local com batidas: só desativado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/LocalTrabalho" } }
+						}
+					},
+					"204": { "description": "Local sem batidas: removido" },
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Local não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/relatorios/aej": {
+			"get": {
+				"operationId": "baixarAej",
+				"tags": ["Arquivos fiscais"],
+				"summary": "AEJ da empresa (Portaria 671/2021)",
+				"security": [{ "BearerAuth": [] }],
+				"parameters": [
+					{
+						"name": "inicio",
+						"in": "query",
+						"required": true,
+						"description": "Primeiro dia",
+						"schema": { "type": "string", "format": "date", "example": "2026-09-15" }
+					},
+					{
+						"name": "fim",
+						"in": "query",
+						"required": true,
+						"description": "Último dia",
+						"schema": { "type": "string", "format": "date", "example": "2026-09-15" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "ZIP com o AEJ (.txt, ISO-8859-1) e a assinatura CAdES (.p7s); sem certificado, só o .txt",
+						"content": {
+							"application/zip": { "schema": { "type": "string", "format": "binary" } }
+						},
+						"headers": {
+							"X-Assinatura": { "description": "cades ou ausente", "schema": { "type": "string" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "inicio/fim ausentes ou inválidos",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/relatorios/afd": {
+			"get": {
+				"operationId": "baixarAfd",
+				"tags": ["Arquivos fiscais"],
+				"summary": "AFD da empresa (Portaria 671/2021)",
+				"security": [{ "BearerAuth": [] }],
+				"parameters": [
+					{
+						"name": "inicio",
+						"in": "query",
+						"required": false,
+						"description": "Filtra as marcações a partir do dia",
+						"schema": { "type": "string", "format": "date", "example": "2026-09-15" }
+					},
+					{
+						"name": "fim",
+						"in": "query",
+						"required": false,
+						"description": "Filtra as marcações até o dia",
+						"schema": { "type": "string", "format": "date", "example": "2026-09-15" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "ZIP com o AFD (.txt, ISO-8859-1) e a assinatura CAdES (.p7s); sem certificado, só o .txt",
+						"content": {
+							"application/zip": { "schema": { "type": "string", "format": "binary" } }
+						},
+						"headers": {
+							"X-Assinatura": { "description": "cades ou ausente", "schema": { "type": "string" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "inicio/fim inválidos",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/relatorios/atestado": {
+			"get": {
+				"operationId": "atestadoTecnico",
+				"tags": ["Arquivos fiscais"],
+				"summary": "Atestado Técnico e Termo de Responsabilidade (PDF)",
+				"description": "A assinatura do sistema, quando há certificado, é só demonstração: a válida é a dos responsáveis, com e-CPF.",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Atestado do REP-P e do programa de tratamento (art. 89)",
+						"content": {
+							"application/pdf": { "schema": { "type": "string", "format": "binary" } }
+						},
+						"headers": {
+							"X-Assinatura": {
+								"description": "demonstracao ou ausente",
+								"schema": { "type": "string" }
+							}
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/relatorios/consolidado": {
+			"get": {
+				"operationId": "getConsolidado",
+				"tags": ["Relatórios"],
+				"summary": "Relatório consolidado mensal de todos os colaboradores",
+				"security": [{ "BearerAuth": [] }],
+				"parameters": [
+					{
+						"name": "mes",
+						"in": "query",
+						"required": true,
+						"schema": { "type": "string", "pattern": "^\\d{4}-\\d{2}$" },
+						"example": "2026-01"
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "Consolidado mensal",
+						"content": {
+							"application/json": {
+								"schema": { "$ref": "#/components/schemas/ConsolidadoRelatorio" }
+							}
+						}
+					},
+					"400": {
+						"description": "Parâmetro mes ausente ou inválido",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/relatorios/espelho": {
+			"get": {
+				"operationId": "getEspelho",
+				"tags": ["Relatórios"],
+				"summary": "Espelho de ponto individual por período",
+				"security": [{ "BearerAuth": [] }],
+				"parameters": [
+					{
+						"name": "colaboradorId",
+						"in": "query",
+						"required": true,
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "inicio",
+						"in": "query",
+						"required": true,
+						"schema": { "type": "string", "format": "date" }
+					},
+					{
+						"name": "fim",
+						"in": "query",
+						"required": true,
+						"schema": { "type": "string", "format": "date" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "Espelho do colaborador",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/EspelhoRelatorio" } }
+						}
+					},
+					"400": {
+						"description": "Parâmetros ausentes ou inválidos",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Colaborador não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/relatorios/espelho/pdf": {
+			"get": {
+				"operationId": "espelhoPdf",
+				"tags": ["Arquivos fiscais"],
+				"summary": "Espelho de ponto de um colaborador (PDF)",
+				"security": [{ "BearerAuth": [] }],
+				"parameters": [
+					{
+						"name": "colaboradorId",
+						"in": "query",
+						"required": true,
+						"description": "Colaborador da empresa",
+						"schema": { "type": "string" }
+					},
+					{
+						"name": "inicio",
+						"in": "query",
+						"required": true,
+						"description": "Primeiro dia",
+						"schema": { "type": "string", "format": "date", "example": "2026-09-15" }
+					},
+					{
+						"name": "fim",
+						"in": "query",
+						"required": true,
+						"description": "Último dia",
+						"schema": { "type": "string", "format": "date", "example": "2026-09-15" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "Espelho em PDF, assinado em PAdES quando há certificado",
+						"content": {
+							"application/pdf": { "schema": { "type": "string", "format": "binary" } }
+						},
+						"headers": {
+							"X-Assinatura": { "description": "pades ou ausente", "schema": { "type": "string" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "Parâmetros ausentes ou inválidos",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Colaborador não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/timesheet/auditoria": {
+			"get": {
+				"operationId": "auditarDiario",
+				"tags": ["Auditoria"],
+				"summary": "Integridade do diário de marcações",
+				"description": "Recalcula a cadeia de hashes das batidas e procura NSRs faltando. Detecta alteração e exclusão, inclusive da última batida.",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Resultado da auditoria",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/Auditoria" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/timesheet/banco-horas": {
+			"get": {
+				"operationId": "bancoHorasProprio",
+				"tags": ["Banco de horas"],
+				"summary": "Saldo do próprio colaborador no ciclo atual",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Extrato do ciclo atual",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ExtratoBanco" } }
 						}
 					},
 					"401": {
@@ -1059,21 +3221,131 @@
 				}
 			}
 		},
-		"/timesheet/today": {
+		"/timesheet/comprovantes": {
 			"get": {
-				"operationId": "getTodaySummary",
-				"tags": ["Ponto"],
-				"summary": "Resumo de ponto do colaborador no dia atual",
+				"operationId": "listarComprovantes",
+				"tags": ["Arquivos fiscais"],
+				"summary": "Comprovantes das marcações das últimas 48 h",
+				"description": "Art. 80, parágrafo único, III. Sem parâmetro, os do próprio usuário; o admin pode pedir os de um colaborador da empresa.",
 				"security": [{ "BearerAuth": [] }],
+				"parameters": [
+					{
+						"name": "colaboradorId",
+						"in": "query",
+						"required": false,
+						"description": "Só admin, para ver os de outro colaborador",
+						"schema": { "type": "string" }
+					}
+				],
 				"responses": {
 					"200": {
-						"description": "Resumo diário com as batidas do dia",
+						"description": "Comprovantes, do mais recente ao mais antigo",
 						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/DailySummary" } }
+							"application/json": {
+								"schema": {
+									"type": "array",
+									"items": { "$ref": "#/components/schemas/Comprovante" }
+								}
+							}
 						}
 					},
 					"401": {
 						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "Usuário sem vínculo e sem colaboradorId",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso negado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/timesheet/comprovantes/{registroId}": {
+			"parameters": [
+				{ "name": "registroId", "in": "path", "required": true, "schema": { "type": "string" } }
+			],
+			"get": {
+				"operationId": "baixarComprovante",
+				"tags": ["Arquivos fiscais"],
+				"summary": "PDF do comprovante de uma marcação",
+				"description": "Arts. 79 e 80. O próprio trabalhador ou um admin da empresa. Se o arquivo guardado sumiu, é regerado a partir do banco.",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Comprovante em PDF A5, assinado em PAdES quando há certificado",
+						"content": { "application/pdf": { "schema": { "type": "string", "format": "binary" } } }
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Acesso negado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Comprovante não encontrado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/timesheet/espelho": {
+			"get": {
+				"operationId": "espelhoProprio",
+				"tags": ["Arquivos fiscais"],
+				"summary": "Espelho de ponto do próprio colaborador (PDF)",
+				"description": "Art. 84, parágrafo único: acesso ao menos mensal pelo sistema.",
+				"security": [{ "BearerAuth": [] }],
+				"parameters": [
+					{
+						"name": "mes",
+						"in": "query",
+						"required": true,
+						"description": "Mês no formato AAAA-MM",
+						"schema": { "type": "string", "pattern": "^\\d{4}-\\d{2}$", "example": "2026-09" }
+					}
+				],
+				"responses": {
+					"200": {
+						"description": "Espelho do mês em PDF",
+						"content": {
+							"application/pdf": { "schema": { "type": "string", "format": "binary" } }
+						},
+						"headers": {
+							"X-Assinatura": { "description": "pades ou ausente", "schema": { "type": "string" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "mes ausente ou inválido",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Usuário sem vínculo de colaborador",
 						"content": {
 							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
 						}
@@ -1122,6 +3394,77 @@
 						}
 					}
 				}
+			}
+		},
+		"/timesheet/hora": {
+			"get": {
+				"operationId": "horaDoServidor",
+				"tags": ["Ponto"],
+				"summary": "Hora atual do REP-P (servidor)",
+				"description": "A tela de registro mostra a hora do servidor, e não a do dispositivo.",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Instante do servidor",
+						"content": {
+							"application/json": {
+								"schema": {
+									"type": "object",
+									"properties": {
+										"agoraMs": { "type": "integer", "description": "Epoch em milissegundos" }
+									}
+								}
+							}
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/timesheet/registro": {
+			"post": {
+				"operationId": "registrarPonto",
+				"tags": ["Ponto"],
+				"summary": "Colaborador registra a própria batida de ponto",
+				"security": [{ "BearerAuth": [] }],
+				"requestBody": {
+					"required": true,
+					"content": {
+						"application/json": { "schema": { "$ref": "#/components/schemas/RegistroInput" } }
+					}
+				},
+				"responses": {
+					"201": {
+						"description": "Batida registrada (method = manual, timestamp do servidor)",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/Registro" } }
+						}
+					},
+					"400": {
+						"description": "Tipo de batida inválido",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"403": {
+						"description": "Usuário sem vínculo de colaborador não registra ponto",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				},
+				"description": "Marcação original do REP-P (fonte O): recebe NSR e entra na cadeia de hashes numa única transação. A posição é conferida com os locais de trabalho, mas nunca bloqueia a batida (art. 74 da Portaria 671/2021). O comprovante é emitido em seguida, sem atrasar a resposta."
 			}
 		},
 		"/timesheet/registro/manual": {
@@ -1251,367 +3594,18 @@
 						}
 					}
 				}
-			}
-		},
-		"/relatorios/espelho": {
-			"get": {
-				"operationId": "getEspelho",
-				"tags": ["Relatórios"],
-				"summary": "Espelho de ponto individual por período",
-				"security": [{ "BearerAuth": [] }],
-				"parameters": [
-					{
-						"name": "colaboradorId",
-						"in": "query",
-						"required": true,
-						"schema": { "type": "string" }
-					},
-					{
-						"name": "inicio",
-						"in": "query",
-						"required": true,
-						"schema": { "type": "string", "format": "date" }
-					},
-					{
-						"name": "fim",
-						"in": "query",
-						"required": true,
-						"schema": { "type": "string", "format": "date" }
-					}
-				],
-				"responses": {
-					"200": {
-						"description": "Espelho do colaborador",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/EspelhoRelatorio" } }
-						}
-					},
-					"400": {
-						"description": "Parâmetros ausentes ou inválidos",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					},
-					"404": {
-						"description": "Colaborador não encontrado",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					}
-				}
-			}
-		},
-		"/relatorios/consolidado": {
-			"get": {
-				"operationId": "getConsolidado",
-				"tags": ["Relatórios"],
-				"summary": "Relatório consolidado mensal de todos os colaboradores",
-				"security": [{ "BearerAuth": [] }],
-				"parameters": [
-					{
-						"name": "mes",
-						"in": "query",
-						"required": true,
-						"schema": { "type": "string", "pattern": "^\\d{4}-\\d{2}$" },
-						"example": "2026-01"
-					}
-				],
-				"responses": {
-					"200": {
-						"description": "Consolidado mensal",
-						"content": {
-							"application/json": {
-								"schema": { "$ref": "#/components/schemas/ConsolidadoRelatorio" }
-							}
-						}
-					},
-					"400": {
-						"description": "Parâmetro mes ausente ou inválido",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					}
-				}
-			}
-		},
-		"/ferias": {
-			"get": {
-				"operationId": "listFerias",
-				"tags": ["Férias"],
-				"summary": "Listar períodos de férias da empresa",
-				"security": [{ "BearerAuth": [] }],
-				"responses": {
-					"200": {
-						"description": "Lista de férias",
-						"content": {
-							"application/json": {
-								"schema": { "type": "array", "items": { "$ref": "#/components/schemas/Ferias" } }
-							}
-						}
-					}
-				}
 			},
-			"post": {
-				"operationId": "createFerias",
-				"tags": ["Férias"],
-				"summary": "Registrar período de férias",
-				"security": [{ "BearerAuth": [] }],
-				"requestBody": {
-					"required": true,
-					"content": {
-						"application/json": { "schema": { "$ref": "#/components/schemas/FeriasInput" } }
-					}
-				},
-				"responses": {
-					"201": {
-						"description": "Férias criadas",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/Ferias" } }
-						}
-					},
-					"400": {
-						"description": "Dados inválidos",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					},
-					"404": {
-						"description": "Colaborador não encontrado",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					}
-				}
-			}
-		},
-		"/ferias/{id}": {
-			"parameters": [
-				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
-			],
 			"delete": {
-				"operationId": "deleteFerias",
-				"tags": ["Férias"],
-				"summary": "Remover período de férias",
-				"security": [{ "BearerAuth": [] }],
-				"responses": {
-					"204": { "description": "Removido" },
-					"404": {
-						"description": "Não encontrado",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					}
-				}
-			}
-		},
-		"/justificativas": {
-			"get": {
-				"operationId": "listJustificativas",
-				"tags": ["Justificativas"],
-				"summary": "Listar justificativas da empresa (admin)",
+				"operationId": "reverterAnulacao",
+				"tags": ["Ajustes (admin)"],
+				"summary": "Reverte a anulação de uma batida",
+				"description": "A anulação é copiada para registro_anulacoes_revertidas antes de sair: o histórico fica no banco. Ajuste (anulação com substituta) não é revertido.",
 				"security": [{ "BearerAuth": [] }],
 				"responses": {
 					"200": {
-						"description": "Lista de justificativas",
+						"description": "Batida restaurada",
 						"content": {
-							"application/json": {
-								"schema": {
-									"type": "array",
-									"items": { "$ref": "#/components/schemas/Justificativa" }
-								}
-							}
-						}
-					}
-				}
-			},
-			"post": {
-				"operationId": "createJustificativaAdmin",
-				"tags": ["Justificativas"],
-				"summary": "Admin cria justificativa já aprovada (abono)",
-				"security": [{ "BearerAuth": [] }],
-				"requestBody": {
-					"required": true,
-					"content": {
-						"application/json": {
-							"schema": { "$ref": "#/components/schemas/JustificativaAdminInput" }
-						}
-					}
-				},
-				"responses": {
-					"201": {
-						"description": "Justificativa criada",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/Justificativa" } }
-						}
-					},
-					"404": {
-						"description": "Colaborador não encontrado",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					}
-				}
-			}
-		},
-		"/justificativas/{id}": {
-			"parameters": [
-				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
-			],
-			"delete": {
-				"operationId": "deleteJustificativa",
-				"tags": ["Justificativas"],
-				"summary": "Remover justificativa (admin)",
-				"security": [{ "BearerAuth": [] }],
-				"responses": {
-					"204": { "description": "Removida" },
-					"404": {
-						"description": "Não encontrada",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					}
-				}
-			}
-		},
-		"/justificativas/{id}/approve": {
-			"parameters": [
-				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
-			],
-			"post": {
-				"operationId": "approveJustificativa",
-				"tags": ["Justificativas"],
-				"summary": "Aprovar justificativa (admin)",
-				"security": [{ "BearerAuth": [] }],
-				"responses": {
-					"200": {
-						"description": "Justificativa aprovada",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/Justificativa" } }
-						}
-					},
-					"404": {
-						"description": "Não encontrada",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					}
-				}
-			}
-		},
-		"/justificativas/{id}/reject": {
-			"parameters": [
-				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
-			],
-			"post": {
-				"operationId": "rejectJustificativa",
-				"tags": ["Justificativas"],
-				"summary": "Rejeitar justificativa (admin)",
-				"security": [{ "BearerAuth": [] }],
-				"responses": {
-					"200": {
-						"description": "Justificativa rejeitada",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/Justificativa" } }
-						}
-					},
-					"404": {
-						"description": "Não encontrada",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					}
-				}
-			}
-		},
-		"/justificativas/me": {
-			"get": {
-				"operationId": "listMinhasJustificativas",
-				"tags": ["Justificativas"],
-				"summary": "Listar as justificativas do colaborador autenticado",
-				"security": [{ "BearerAuth": [] }],
-				"responses": {
-					"200": {
-						"description": "Lista de justificativas do colaborador",
-						"content": {
-							"application/json": {
-								"schema": {
-									"type": "array",
-									"items": { "$ref": "#/components/schemas/Justificativa" }
-								}
-							}
-						}
-					}
-				}
-			},
-			"post": {
-				"operationId": "createMinhaJustificativa",
-				"tags": ["Justificativas"],
-				"summary": "Colaborador envia justificativa (status pending)",
-				"security": [{ "BearerAuth": [] }],
-				"requestBody": {
-					"required": true,
-					"content": {
-						"application/json": {
-							"schema": { "$ref": "#/components/schemas/JustificativaMeInput" }
-						}
-					}
-				},
-				"responses": {
-					"201": {
-						"description": "Justificativa enviada",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/Justificativa" } }
-						}
-					},
-					"400": {
-						"description": "Dados inválidos",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					}
-				}
-			}
-		},
-		"/justificativas/me/{id}": {
-			"parameters": [
-				{ "name": "id", "in": "path", "required": true, "schema": { "type": "string" } }
-			],
-			"delete": {
-				"operationId": "deleteMinhaJustificativa",
-				"tags": ["Justificativas"],
-				"summary": "Colaborador remove a própria justificativa (se pendente)",
-				"security": [{ "BearerAuth": [] }],
-				"responses": {
-					"204": { "description": "Removida" },
-					"404": {
-						"description": "Não encontrada",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
-						}
-					}
-				}
-			}
-		},
-		"/admin/dashboard": {
-			"get": {
-				"operationId": "getAdminDashboard",
-				"tags": ["Administração"],
-				"summary": "Métricas agregadas do painel do administrador",
-				"security": [{ "BearerAuth": [] }],
-				"parameters": [
-					{
-						"name": "data",
-						"in": "query",
-						"required": false,
-						"schema": { "type": "string", "format": "date" },
-						"description": "Data de referência (padrão: hoje)"
-					}
-				],
-				"responses": {
-					"200": {
-						"description": "Métricas do dashboard",
-						"content": {
-							"application/json": { "schema": { "$ref": "#/components/schemas/DashboardMetrics" } }
+							"application/json": { "schema": { "$ref": "#/components/schemas/Registro" } }
 						}
 					},
 					"401": {
@@ -1622,6 +3616,46 @@
 					},
 					"403": {
 						"description": "Acesso restrito a administradores",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"400": {
+						"description": "Batida não está anulada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"404": {
+						"description": "Batida não encontrada",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					},
+					"409": {
+						"description": "Não é possível reverter um ajuste; refaça o ajuste",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
+						}
+					}
+				}
+			}
+		},
+		"/timesheet/today": {
+			"get": {
+				"operationId": "getTodaySummary",
+				"tags": ["Ponto"],
+				"summary": "Resumo de ponto do colaborador no dia atual",
+				"security": [{ "BearerAuth": [] }],
+				"responses": {
+					"200": {
+						"description": "Resumo diário com as batidas do dia",
+						"content": {
+							"application/json": { "schema": { "$ref": "#/components/schemas/DailySummary" } }
+						}
+					},
+					"401": {
+						"description": "Não autenticado",
 						"content": {
 							"application/json": { "schema": { "$ref": "#/components/schemas/ErrorResponse" } }
 						}
