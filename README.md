@@ -29,7 +29,7 @@ Projeto desenvolvido para a disciplina de **Projeto de Desenvolvimento II** da *
 - 🌐 **Acesso ao OnTime:** https://dev.ontime.net.br
 - 💻 **GitHub:** *https://github.com/giangarima/OnTime*
 - 💻 **GitLab:** *https://gitlab.com/senac-projetos-de-desenvolvimento/2026-1-angelo-gian/controle_ponto*
-- 🗂️ **Trello:** *https://trello.com/b/aX6doi72/controle-de-ponto-pd2*
+- 🗂️ **Trello:** *https://trello.com/b/aX6doi72/ontime-pdii*
 - 📊 **Apresentação Sathon:** *https://canva.link/w4pguip37xocydm*
 - 📊 **Apresentação Final:** https://canva.link/l2cf43h8zcbfss6
 
