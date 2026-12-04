@@ -91,6 +91,7 @@ Nossa solução atende desde **Micro e Pequenas Empresas** (que buscam sair do c
 - **Assinatura digital CAdES destacada (.p7s)** do AFD e do AEJ.
 - **Atestado Técnico e Termo de Responsabilidade** (art. 89) em PDF.
 - **Assinatura digital PAdES** nos documentos em PDF.
+- Mapa de cada requisito da Portaria para o código e os testes, com o que ainda falta, em [docs/PORTARIA-671.md](docs/PORTARIA-671.md).
 - **Apuração pela CLT:** tolerância de até cinco minutos por marcação, limitada a dez minutos diários (art. 58, §1º).
 
 ### 🔄 Fluxos Principais de Dados

@@ -99,10 +99,11 @@ function realizadoDe({ relogio, noturno }: { relogio: number; noturno: number })
  * Vale para todas as marcações do dia, não só entrada e saída.
  *
  * Se qualquer variação passa de 5 min, ou se a soma do dia passa de 10, a
- * tolerância cai por inteiro e conta o tempo real — Súmula 366 do TST ("Se
- * ultrapassado esse limite, será considerada como extra a totalidade do tempo
- * que exceder a jornada normal"). A Súmula 449 impede ampliar esses limites por
- * norma coletiva, então eles são fixos.
+ * tolerância cai por inteiro e conta o tempo real. É a regra adotada pelo
+ * projeto, na leitura do próprio art. 58, §1º: as Súmulas 366 e 449 do TST, que
+ * diziam o mesmo e vedavam ampliar os limites por norma coletiva, foram
+ * canceladas pela Resolução TST nº 225/2025. Os limites seguem fixos, sem
+ * configuração por empresa.
  *
  * As variações são medidas em minutos cheios, como aparecem no espelho e no
  * comprovante. Devolve a soma das variações, ou `null` quando a regra não se

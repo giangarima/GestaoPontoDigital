@@ -9,8 +9,9 @@
 	import Icon from '@/components/ui/Icon.svelte';
 	import { timesheetService } from '@/services/timesheet.service';
 	import type { RegistroType, DailySummary, ComprovanteItem } from '@/services/timesheet.service';
-	import { formatDate, formatTime, diffInMinutes } from '@/utils/date';
+	import { capitalizar, formatDate, formatTime, diffInMinutes } from '@/utils/date';
 	import { dataBrasiliaExtenso, horaBrasilia } from '@/utils/relogio';
+	import { descreverLocalizacao, obterPosicao } from '@/utils/geolocalizacao';
 
 	const REGISTRO_LABELS: Record<RegistroType, string> = {
 		entrada: 'Entrada',
@@ -32,6 +33,8 @@
 	let loading = $state(false);
 	let registrando = $state(false);
 	let errorMsg = $state('');
+	let obtendoLocal = $state(false);
+	let avisoLocal = $state('');
 	let now = $state(new Date());
 	// Relógio do REP: hora do servidor (não a do dispositivo), em Brasília.
 	// null = ainda não sincronizou ou falhou → mostra a hora do dispositivo.
@@ -48,23 +51,35 @@
 	}
 	let lastSuccess = $state('');
 
-	const nextRegistroType: RegistroType | null = $derived.by(() => {
-		if (!summary) return 'entrada';
-		const registered = summary.registros.map((p) => p.type);
-		return REGISTRO_SEQUENCE.find((type) => !registered.includes(type)) ?? null;
-	});
+	// A marcação nunca é bloqueada (Portaria 671/2021, art. 74): depois da 4ª o botão
+	// continua, alternando entrada e saída. Contra o clique duplo, só uma pausa curta
+	// após cada batida e uma confirmação quando a anterior acabou de acontecer — a
+	// duplicada que passar ainda pode ser desconsiderada no tratamento.
+	const PAUSA_APOS_BATIDA_MS = 5_000;
+	const CONFIRMAR_SE_ULTIMA_HA_MS = 2 * 60_000;
+	let pausaAte = $state(0);
+	let confirmando = $state(false);
+
+	/** Marcações que contam no dia, em ordem (as desconsideradas no tratamento saem). */
+	const validas = $derived(
+		(summary?.registros ?? [])
+			.filter((r) => !r.anulacao)
+			.sort((a, b) => a.timestamp.localeCompare(b.timestamp))
+	);
+
+	const nextRegistroType: RegistroType = $derived(
+		REGISTRO_SEQUENCE[validas.length] ?? (validas.length % 2 === 0 ? 'entrada' : 'saida')
+	);
+
+	const ultima = $derived(validas.at(-1) ?? null);
+	const emPausa = $derived(now.getTime() < pausaAte);
 
 	const totalMinutes = $derived.by(() => {
-		if (!summary || summary.registros.length < 2) return 0;
-		const byType = new Map(summary.registros.map((p) => [p.type, p.timestamp]));
 		let total = 0;
-		const ent = byType.get('entrada');
-		const saA = byType.get('saida_almoco');
-		const reA = byType.get('retorno_almoco');
-		const sai = byType.get('saida');
-		if (ent && saA) total += diffInMinutes(ent, saA);
-		if (reA && sai) total += diffInMinutes(reA, sai);
-		else if (reA && !sai) total += diffInMinutes(reA, now);
+		for (let i = 0; i < validas.length; i += 2) {
+			const saida = validas[i + 1]?.timestamp ?? now;
+			total += diffInMinutes(validas[i].timestamp, saida);
+		}
 		return Math.max(0, total);
 	});
 
@@ -103,20 +118,37 @@
 		}
 	}
 
+	function handleClique(): void {
+		if (emPausa || registrando) return;
+		const recente =
+			ultima && now.getTime() - new Date(ultima.timestamp).getTime() < CONFIRMAR_SE_ULTIMA_HA_MS;
+		if (recente) confirmando = true;
+		else void handleRegistrar();
+	}
+
 	async function handleRegistrar(): Promise<void> {
 		const type = nextRegistroType;
-		if (!type) return;
-
+		confirmando = false;
 		registrando = true;
 		errorMsg = '';
+		avisoLocal = '';
 		try {
-			await timesheetService.registrar({ type, method: 'manual' });
+			obtendoLocal = true;
+			const posicao = await obterPosicao();
+			obtendoLocal = false;
+			const registro = await timesheetService.registrar({ type, method: 'manual', posicao });
+			// Só informa: a batida já entrou, fora do local ou sem posição.
+			if (registro.localizacao === 'fora' || registro.localizacao === 'sem_localizacao') {
+				avisoLocal = `${descreverLocalizacao(registro)}. A marcação foi registrada e a empresa poderá conferir.`;
+			}
 			lastSuccess = REGISTRO_LABELS[type];
+			pausaAte = Date.now() + (desvioMs ?? 0) + PAUSA_APOS_BATIDA_MS;
 			setTimeout(() => (lastSuccess = ''), 3000);
 			await Promise.all([loadToday(), loadComprovantes()]);
 		} catch {
 			errorMsg = 'Erro ao registrar ponto.';
 		} finally {
+			obtendoLocal = false;
 			registrando = false;
 		}
 	}
@@ -133,8 +165,9 @@
 		};
 	});
 
-	function registroAt(type: RegistroType): string | null {
-		return summary?.registros.find((p) => p.type === type)?.timestamp ?? null;
+	/** Horário da i-ésima marcação válida do dia (as etapas seguem a ordem, não o rótulo). */
+	function registroAt(i: number): string | null {
+		return validas[i]?.timestamp ?? null;
 	}
 </script>
 
@@ -144,7 +177,7 @@
 
 <section class="registro">
 	<div class="clock">
-		<span class="clock__date">{dataBrasiliaExtenso(now)}</span>
+		<span class="clock__date">{capitalizar(dataBrasiliaExtenso(now))}</span>
 		<span class="clock__time">{horaBrasilia(now)}</span>
 		{#if totalMinutes > 0}
 			<span class="clock__worked">
@@ -157,9 +190,9 @@
 	<Card>
 		<div class="steps">
 			{#each REGISTRO_SEQUENCE as type, i (type)}
-				{@const ts = registroAt(type)}
+				{@const ts = registroAt(i)}
 				{@const isDone = !!ts}
-				{@const isNext = !isDone && nextRegistroType === type}
+				{@const isNext = !isDone && validas.length === i}
 				<div class="step">
 					<div class="step__dot" class:is-done={isDone} class:is-next={isNext}>
 						{#if isDone}
@@ -187,20 +220,44 @@
 	{/if}
 
 	<div class="action">
-		{#if nextRegistroType}
-			<Button variant="primary" size="lg" loading={registrando} onclick={handleRegistrar}>
-				{REGISTRO_LABELS[nextRegistroType]}
-			</Button>
-		{:else}
-			<div class="done-box">
-				<Icon name="check-circle" size={28} />
-				<span>Todos os registros do dia concluídos</span>
+		{#if confirmando && ultima}
+			<div class="confirmar" role="alertdialog" aria-labelledby="confirmar-texto">
+				<p id="confirmar-texto">
+					Você registrou <strong>{REGISTRO_LABELS[ultima.type]}</strong> às
+					{formatTime(ultima.timestamp)}. Registrar
+					<strong>{REGISTRO_LABELS[nextRegistroType]}</strong>
+					agora?
+				</p>
+				<div class="confirmar__acoes">
+					<Button variant="outline" onclick={() => (confirmando = false)}>Cancelar</Button>
+					<Button variant="primary" onclick={handleRegistrar}>Registrar mesmo assim</Button>
+				</div>
 			</div>
+		{:else}
+			<Button
+				variant="primary"
+				size="lg"
+				loading={registrando}
+				disabled={emPausa}
+				onclick={handleClique}
+			>
+				{obtendoLocal ? 'Obtendo localização…' : REGISTRO_LABELS[nextRegistroType]}
+			</Button>
+			<p class="aviso-lgpd">
+				<Icon name="map-pin" size={12} />
+				A localização é coletada só no momento da marcação, para conferir o local de trabalho.
+			</p>
 		{/if}
 		{#if lastSuccess}
 			<div class="success-toast">
 				<Icon name="check" size={14} stroke={2.5} />
 				{lastSuccess} registrado com sucesso
+			</div>
+		{/if}
+		{#if avisoLocal}
+			<div class="aviso-local" role="status">
+				<Icon name="map-pin" size={14} />
+				{avisoLocal}
 			</div>
 		{/if}
 	</div>
@@ -274,7 +331,6 @@
 	.clock__date {
 		color: var(--color-sidebar-fg-muted);
 		font-size: 0.8125rem;
-		text-transform: capitalize;
 	}
 
 	.clock__time {
@@ -398,17 +454,27 @@
 		box-shadow: var(--shadow-primary);
 	}
 
-	.done-box {
+	.confirmar {
 		display: flex;
-		align-items: center;
+		flex-direction: column;
 		gap: 0.75rem;
-		background: var(--color-success-bg);
-		color: var(--color-success);
-		border-radius: var(--radius-md);
-		padding: 1rem 1.5rem;
 		width: 100%;
-		font-weight: 600;
-		font-size: 1rem;
+		background: var(--color-warning-bg);
+		color: var(--color-warning-strong);
+		border-radius: var(--radius-md);
+		padding: 1rem 1.25rem;
+		font-size: 0.9375rem;
+	}
+
+	.confirmar p {
+		margin: 0;
+	}
+
+	.confirmar__acoes {
+		display: flex;
+		justify-content: flex-end;
+		gap: 0.5rem;
+		flex-wrap: wrap;
 	}
 
 	.success-toast {
@@ -474,6 +540,27 @@
 	.empty {
 		text-align: center;
 		color: var(--color-text-subtle);
+	}
+
+	.aviso-lgpd {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.375rem;
+		margin: 0;
+		color: var(--color-text-muted);
+		font-size: 0.75rem;
+		text-align: center;
+	}
+
+	.aviso-local {
+		display: flex;
+		align-items: center;
+		gap: 0.5rem;
+		background: var(--color-warning-bg);
+		color: var(--color-warning-strong);
+		padding: 0.5rem 1rem;
+		border-radius: var(--radius-sm);
+		font-size: 0.875rem;
 	}
 
 	.error {

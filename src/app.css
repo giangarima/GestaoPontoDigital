@@ -87,10 +87,20 @@
 	--shadow-primary: 0 4px 14px rgba(37, 99, 235, 0.3);
 
 	--sidebar-w: 260px;
+
+	/* Situações de dia nos gráficos (perfil do colaborador). Trio validado para
+	   daltonismo e visão normal contra a superfície de cada tema. */
+	--color-dia-atraso: #d97706;
+	--color-dia-falta: #b91c1c;
+	--color-dia-aberto: #2563eb;
 }
 
 :root[data-theme='dark'] {
 	color-scheme: dark;
+
+	--color-dia-atraso: #b8801f;
+	--color-dia-falta: #c93c55;
+	--color-dia-aberto: #4f86e8;
 
 	--color-bg: #0b1220;
 	--color-surface: #131c2e;
@@ -227,4 +237,22 @@ textarea:focus {
 	font-size: 1.125rem;
 	font-weight: 700;
 	color: var(--color-text);
+}
+
+/* Widget do assistente de RH (lib/assistente-widget.ts): o widget fica num Shadow DOM
+   e lê só as variáveis --assistente-*. Declaradas no próprio elemento, seguem o tema
+   (claro/escuro) e o destaque escolhidos. */
+[data-assistente-rh] {
+	--assistente-cor: var(--color-primary);
+	--assistente-cor-texto: var(--color-on-primary);
+	--assistente-fundo: var(--color-surface);
+	--assistente-fundo-msg: var(--color-surface-muted);
+	--assistente-texto: var(--color-text);
+	--assistente-texto-suave: var(--color-text-subtle);
+	--assistente-borda: var(--color-border);
+	--assistente-sugestao-fundo: var(--color-primary-soft);
+	--assistente-sugestao-texto: var(--color-primary-soft-fg);
+	--assistente-fonte: 'DM Sans', system-ui, sans-serif;
+	/* No celular, acima do bottom-nav do AppShell. */
+	--assistente-inferior-mobile: 5rem;
 }

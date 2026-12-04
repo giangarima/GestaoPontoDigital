@@ -15,12 +15,18 @@
 	import Icon, { type IconName } from '@/components/ui/Icon.svelte';
 	import Logo from '@/components/ui/Logo.svelte';
 	import SeletorTema from '@/components/ui/SeletorTema.svelte';
+	import { ligarAssistente } from '@/lib/assistente-widget';
 
 	interface Props {
 		children: Snippet;
 	}
 
 	let { children }: Props = $props();
+
+	// Chat do assistente de RH, só para admin. Some no logout ($isAdmin vira false).
+	$effect(() => {
+		if ($isAdmin) return ligarAssistente();
+	});
 
 	type NavItem = { href: string; label: string; icon: IconName; badge?: number };
 	/** Título `null` = grupo sem cabeçalho (menu do colaborador, que é curto). */
@@ -88,7 +94,17 @@
 		}
 	]);
 
-	const navGrupos = $derived($isAdmin ? navAdmin : NAV_COLAB);
+	/**
+	 * Admin que também bate ponto (o RH com vínculo de colaborador): as rotas
+	 * `/colaborador/*` já o aceitam, mas sem o grupo no menu só se chegava pela URL.
+	 */
+	const navGrupos = $derived(
+		$isAdmin
+			? $user?.colaboradorId
+				? [...navAdmin, { ...NAV_COLAB[0], titulo: 'Meu ponto' }]
+				: navAdmin
+			: NAV_COLAB
+	);
 	/** Lista plana para a navegação compacta do mobile, que não tem cabeçalho. */
 	const navItems = $derived(navGrupos.flatMap((g) => g.itens));
 

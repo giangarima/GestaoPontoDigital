@@ -35,6 +35,30 @@ export const ATRASO_MIN = 5;
  */
 export const MARGEM_FALTA_MIN = 60;
 
+/**
+ * Em que posição prevista cai a 1ª marcação de um dia com batida faltando
+ * (número ímpar): a prevista mais próxima dela entre as que ainda deixam lugar
+ * para as seguintes. Maior que 0 = a entrada foi esquecida — a
+ * 1ª batida é uma saída ou uma volta, não uma entrada com horas de atraso. Medir
+ * contra a entrada prevista acusava "+3h53" por um 12:23, 13:53, 17:56.
+ *
+ * Dia com número par fica em 0: os pares se formam pela ordem.
+ */
+export function posicaoDaPrimeira(validas: Date[], previstas: Date[] | null): number {
+	const n = validas.length;
+	if (n % 2 === 0 || !previstas || previstas.length < 2) return 0;
+	// Mais batidas que o previsto (sábado de meio período trabalhado inteiro): só
+	// dá para dizer se a 1ª é a entrada ou não, então a busca para na 2ª prevista.
+	const ultima = n < previstas.length ? previstas.length - n : 1;
+	const t = validas[0].getTime();
+	let melhor = 0;
+	for (let k = 1; k <= ultima; k++) {
+		if (Math.abs(t - previstas[k].getTime()) < Math.abs(t - previstas[melhor].getTime()))
+			melhor = k;
+	}
+	return melhor;
+}
+
 /** Até esta duração o dia é considerado meio período, para o rótulo de turno. */
 const MEIO_PERIODO_MAX_MIN = 6 * 60;
 
@@ -56,6 +80,15 @@ export type SituacaoDia =
 	| 'ferias'
 	| 'ausencia'
 	| 'sem_jornada';
+
+/** Batida fora de todos os locais pesa mais que batida sem localização. */
+export type AlertaLocalizacao = 'fora' | 'sem_localizacao' | null;
+
+export function alertaLocalizacao(localizacoes: (string | null)[]): AlertaLocalizacao {
+	if (localizacoes.includes('fora')) return 'fora';
+	if (localizacoes.includes('sem_localizacao')) return 'sem_localizacao';
+	return null;
+}
 
 /** Rótulo do turno do dia, derivado do horário contratual e do da empresa. */
 export type Turno = 'abertura' | 'fechamento' | 'integral' | 'intermediario' | 'meio_periodo';
@@ -95,6 +128,8 @@ export interface LinhaPainel {
 	atrasado: boolean;
 	/** Dia encerrado com marcação ímpar — mesmo critério de `pendencias.ts`. */
 	diaEmAberto: boolean;
+	/** Pior conferência de local das marcações do dia (`geolocalizacao.ts`). */
+	localizacaoAlerta: AlertaLocalizacao;
 	ausencia: AusenciaPainel | null;
 	/** Feriado/ponto facultativo do dia; `escalado` = trabalha nele pela jornada. */
 	feriado: FeriadoDoDia | null;
@@ -115,6 +150,8 @@ export interface ColaboradorPainel {
 	escala: EscalaColaborador | null;
 	/** Instantes das marcações válidas do dia, em ordem. */
 	marcacoes: Date[];
+	/** `Registro.localizacao` das marcações válidas do dia (null = sem conferência). */
+	localizacoes?: (string | null)[];
 	/** Ausência aprovada que cobre o dia, se houver. */
 	ausencia: { tipo: string } | null;
 	/** Feriado ou ponto facultativo do dia, do ponto de vista do colaborador. */
@@ -223,7 +260,9 @@ export function montarLinha(
 	const previstoMin = previstas ? minutosDoDia(previstas[0]) : null;
 	let diferencaMin: number | null = null;
 	if (previstoMin !== null && n > 0) {
-		diferencaMin = minutosDoDia(validas[0]) - previstoMin;
+		// Entrada esquecida: a 1ª batida é outra, não há atraso de entrada a medir.
+		if (posicaoDaPrimeira(validas, previstas) === 0)
+			diferencaMin = minutosDoDia(validas[0]) - previstoMin;
 	} else if (previstoMin !== null && ehHoje) {
 		// Ainda sem bater: a diferença é o tempo já decorrido desde a hora prevista.
 		const decorrido = minutosDoDia(agora) - previstoMin;
@@ -265,12 +304,18 @@ export function montarLinha(
 
 	// Bater ponto em dia de folga ou durante ausência aprovada também é divergência.
 	const trabalhouSemPrevisao = n > 0 && (contratualMin === 0 || ausencia !== null);
+	// Batida fora do local ou sem posição entrou (não se bloqueia), mas pede conferência.
+	const localizacaoAlerta = alertaLocalizacao(c.localizacoes ?? []);
 	const divergencia =
-		situacao === 'falta_provavel' || diaEmAberto || atrasado || trabalhouSemPrevisao;
+		situacao === 'falta_provavel' ||
+		diaEmAberto ||
+		atrasado ||
+		trabalhouSemPrevisao ||
+		localizacaoAlerta !== null;
 
 	let ordem = ORDEM[situacao];
 	if (diaEmAberto) ordem = Math.min(ordem, 1);
-	if (atrasado) ordem = Math.min(ordem, 2);
+	if (atrasado || localizacaoAlerta) ordem = Math.min(ordem, 2);
 
 	return {
 		colaboradorId: c.id,
@@ -289,6 +334,7 @@ export function montarLinha(
 		diferencaMin,
 		atrasado,
 		diaEmAberto,
+		localizacaoAlerta,
 		ausencia,
 		feriado: c.feriado,
 		situacao,
@@ -310,6 +356,8 @@ export interface ResumoPainel {
 	feriados: number;
 	semJornada: number;
 	diasEmAberto: number;
+	/** Colaboradores com batida fora do local ou sem localização no dia. */
+	alertasLocal: number;
 	marcacoesDoDia: number;
 }
 
@@ -328,6 +376,7 @@ export function resumirLinhas(linhas: LinhaPainel[]): ResumoPainel {
 		feriados: conta((l) => l.situacao === 'feriado'),
 		semJornada: conta((l) => l.situacao === 'sem_jornada'),
 		diasEmAberto: conta((l) => l.diaEmAberto),
+		alertasLocal: conta((l) => l.localizacaoAlerta !== null),
 		marcacoesDoDia: linhas.reduce((soma, l) => soma + l.marcacoes, 0)
 	};
 }

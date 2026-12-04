@@ -8,7 +8,8 @@
 	import { onMount } from 'svelte';
 	import { timesheetService } from '@/services/timesheet.service';
 	import type { DailySummary, RegistroType } from '@/services/timesheet.service';
-	import { formatTime, formatHoursMinutes, toDateKey } from '@/utils/date';
+	import { formatTime, formatHoursMinutes, toDateKey, capitalizar } from '@/utils/date';
+	import { descreverLocalizacao } from '@/utils/geolocalizacao';
 	import { SvelteDate } from 'svelte/reactivity';
 	import { baixar } from '@/services/api';
 	import Button from '@/components/ui/Button.svelte';
@@ -84,7 +85,9 @@
 
 	function formatDayHeader(dateStr: string): string {
 		const d = new Date(`${dateStr}T12:00:00`);
-		return d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: 'short' });
+		return capitalizar(
+			d.toLocaleDateString('pt-BR', { weekday: 'short', day: '2-digit', month: 'short' })
+		);
 	}
 
 	// Espelho de ponto mensal em PDF (Portaria 671/2021, art. 84, parágrafo único).
@@ -221,6 +224,15 @@
 										<span class="day__punch-label">{REGISTRO_LABELS[registro.type]}</span>
 									</div>
 									<span class="day__punch-time">{formatTime(registro.timestamp)}</span>
+									{#if descreverLocalizacao(registro)}
+										<span
+											class="day__punch-local"
+											class:day__punch-local--alerta={registro.localizacao !== 'dentro'}
+										>
+											<Icon name="map-pin" size={11} />
+											{descreverLocalizacao(registro)}
+										</span>
+									{/if}
 								</div>
 							{/each}
 						</div>
@@ -377,7 +389,6 @@
 		font-weight: 700;
 		color: var(--color-text);
 		font-size: 0.9375rem;
-		text-transform: capitalize;
 	}
 
 	.day__sub {
@@ -471,6 +482,19 @@
 		font-variant-numeric: tabular-nums;
 		font-size: 1rem;
 		padding-left: 1rem;
+	}
+
+	.day__punch-local {
+		display: inline-flex;
+		align-items: center;
+		gap: 0.25rem;
+		padding-left: 1rem;
+		font-size: 0.75rem;
+		color: var(--color-text-muted);
+	}
+
+	.day__punch-local--alerta {
+		color: var(--color-warning-strong);
 	}
 
 	.empty {

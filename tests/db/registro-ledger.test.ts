@@ -5,12 +5,13 @@
 import { describe, expect, it } from 'vitest';
 import { prisma } from '@/lib/server/db';
 import { hashRegistro } from '@/lib/server/registro-hash';
+import { avaliarPosicao } from '@/lib/server/geolocalizacao';
 import {
 	registrarEventoEmpregado,
 	registrarEventoEmpregador,
 	verificarCadeia
 } from '@/lib/server/registro-ledger';
-import { baterPonto, criarColaborador, criarEmpresa, incluirPonto } from './fixtures';
+import { baterPonto, criarColaborador, criarEmpresa, incluirPonto, adulterar } from './fixtures';
 
 /** NSRs de todos os eventos da empresa (tipos 2, 5, 6 e 7), ordenados. */
 async function todosNsrs(empresaId: string): Promise<number[]> {
@@ -173,9 +174,11 @@ describe('verificarCadeia: detecção de adulteração', () => {
 
 	it('alterar o horário de uma batida direto no banco quebra a cadeia naquele NSR', async () => {
 		const empresa = await empresaCom5Batidas();
-		await prisma.$executeRaw`
+		await adulterar(
+			(tx) => tx.$executeRaw`
 			UPDATE registros SET marcado_em = marcado_em - interval '1 hour'
-			WHERE empresa_id = ${empresa.id} AND nsr = 3`;
+			WHERE empresa_id = ${empresa.id} AND nsr = 3`
+		);
 
 		expect(await verificarCadeia(empresa.id)).toEqual({
 			total: 5,
@@ -187,15 +190,19 @@ describe('verificarCadeia: detecção de adulteração', () => {
 
 	it('trocar o CPF de uma batida é detectado', async () => {
 		const empresa = await empresaCom5Batidas();
-		await prisma.$executeRaw`
-			UPDATE registros SET cpf = '99999999999' WHERE empresa_id = ${empresa.id} AND nsr = 2`;
+		await adulterar(
+			(tx) => tx.$executeRaw`
+			UPDATE registros SET cpf = '99999999999' WHERE empresa_id = ${empresa.id} AND nsr = 2`
+		);
 
 		expect(await verificarCadeia(empresa.id)).toMatchObject({ valida: false, quebraNsr: '2' });
 	});
 
 	it('apagar uma batida do meio quebra o elo da seguinte', async () => {
 		const empresa = await empresaCom5Batidas();
-		await prisma.$executeRaw`DELETE FROM registros WHERE empresa_id = ${empresa.id} AND nsr = 3`;
+		await adulterar(
+			(tx) => tx.$executeRaw`DELETE FROM registros WHERE empresa_id = ${empresa.id} AND nsr = 3`
+		);
 
 		expect(await verificarCadeia(empresa.id)).toEqual({
 			total: 4,
@@ -212,8 +219,10 @@ describe('verificarCadeia: detecção de adulteração', () => {
 		const r3 = await prisma.registro.findFirstOrThrow({ where: { empresaId: empresa.id, nsr: 3 } });
 		const marcadoEm = new Date(r3.marcadoEm.getTime() - 3600_000);
 		const hashForjado = hashRegistro({ ...r3, marcadoEm }, r3.hashAnterior);
-		await prisma.$executeRaw`
-			UPDATE registros SET marcado_em = ${marcadoEm}, hash = ${hashForjado} WHERE id = ${r3.id}`;
+		await adulterar(
+			(tx) => tx.$executeRaw`
+			UPDATE registros SET marcado_em = ${marcadoEm}, hash = ${hashForjado} WHERE id = ${r3.id}`
+		);
 
 		expect(await verificarCadeia(empresa.id)).toEqual({
 			total: 5,
@@ -221,6 +230,54 @@ describe('verificarCadeia: detecção de adulteração', () => {
 			quebraNsr: '4',
 			motivo: 'hashAnterior não corresponde'
 		});
+	});
+});
+
+describe('geolocalização da batida', () => {
+	it('grava a conferência do local sem mexer no hash: a cadeia segue válida', async () => {
+		const empresa = await criarEmpresa();
+		const { usuario, colaborador } = await criarColaborador(empresa.id);
+		const local = await prisma.localTrabalho.create({
+			data: { empresaId: empresa.id, nome: 'Loja', latitude: -30.03, longitude: -51.22, raioM: 100 }
+		});
+
+		const dentro = avaliarPosicao({ latitude: -30.0302, longitude: -51.22, precisao: 10 }, [local]);
+		const fora = avaliarPosicao({ latitude: -30.05, longitude: -51.22, precisao: 10 }, [local]);
+		const r1 = await baterPonto(empresa.id, colaborador.id, usuario.cpf, { geo: dentro });
+		const r2 = await baterPonto(empresa.id, colaborador.id, usuario.cpf, { geo: fora });
+		const r3 = await baterPonto(empresa.id, colaborador.id, usuario.cpf, {
+			geo: avaliarPosicao(null, [local])
+		});
+
+		expect(r1).toMatchObject({ localizacao: 'dentro', localTrabalhoId: local.id, distanciaM: 22 });
+		expect(r2).toMatchObject({ localizacao: 'fora', localTrabalhoId: local.id });
+		expect(r2.distanciaM).toBeGreaterThan(2000);
+		expect(r3).toMatchObject({ localizacao: 'sem_localizacao', latitude: null });
+		// O hash é o da fórmula oficial, que não conhece a localização.
+		expect(r1.hash).toBe(
+			hashRegistro(
+				{ nsr: r1.nsr!, marcadoEm: r1.marcadoEm, cpf: r1.cpf, registradoEm: r1.registradoEm },
+				null
+			)
+		);
+		expect(await verificarCadeia(empresa.id)).toMatchObject({ total: 3, valida: true });
+	});
+
+	it('apagar o local com batidas é recusado: a batida guarda o vínculo com o local', async () => {
+		const empresa = await criarEmpresa();
+		const { usuario, colaborador } = await criarColaborador(empresa.id);
+		const local = await prisma.localTrabalho.create({
+			data: { empresaId: empresa.id, nome: 'Loja', latitude: -30.03, longitude: -51.22, raioM: 100 }
+		});
+		const r = await baterPonto(empresa.id, colaborador.id, usuario.cpf, {
+			geo: avaliarPosicao({ latitude: -30.03, longitude: -51.22, precisao: 5 }, [local])
+		});
+
+		// A FK é RESTRICT: o SET NULL de antes era um UPDATE na batida. A API desativa.
+		await expect(prisma.localTrabalho.delete({ where: { id: local.id } })).rejects.toThrow();
+
+		const depois = await prisma.registro.findUniqueOrThrow({ where: { id: r.id } });
+		expect(depois).toMatchObject({ localizacao: 'dentro', localTrabalhoId: local.id });
 	});
 });
 
