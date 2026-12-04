@@ -5,9 +5,13 @@ WORKDIR /app
 RUN apt-get update \
 	&& apt-get install -y --no-install-recommends openssl ca-certificates \
 	&& rm -rf /var/lib/apt/lists/*
+# Só o package*.json: a camada do npm ci fica em cache até as dependências
+# mudarem (antes, copiar prisma/ aqui invalidava tudo a cada migration ou mudança
+# no seed). --ignore-scripts pula o postinstall (prisma generate, que o estágio
+# build já roda) e o husky; no Prisma 7 não há engine para baixar. O cache mount
+# guarda os tarballs do npm entre builds na VPS.
 COPY package*.json ./
-COPY prisma ./prisma
-RUN npm ci
+RUN --mount=type=cache,target=/root/.npm npm ci --ignore-scripts
 
 FROM node:22-slim AS build
 WORKDIR /app
