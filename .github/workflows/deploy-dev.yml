@@ -61,6 +61,9 @@ jobs:
           host: ${{ secrets.VPS_HOST }}
           username: ${{ secrets.VPS_USER }}
           key: ${{ secrets.VPS_SSH_KEY }}
+          # O padrão é 10m e o build na VPS de 2 GB passa disso: a action
+          # derrubava a sessão no meio do `docker compose up --build`.
+          command_timeout: 30m
 
           script: |
             set -e
